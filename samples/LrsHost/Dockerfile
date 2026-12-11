@@ -17,7 +17,7 @@ COPY samples/LrsHost/ samples/LrsHost/
 # No apphost: it would be native code for the build platform, and the entrypoint runs the dll with dotnet.
 RUN dotnet publish samples/LrsHost -c Release -o /app -p:MinVerSkip=true -p:Version="$VERSION" -p:UseAppHost=false
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0.14@sha256:1a48394b6f29d3a32c79d9edecd4abda0ecbe8776d567dbfc4590ed6979c740c
+FROM mcr.microsoft.com/dotnet/aspnet:11.0.1@sha256:ec42ae2b180bd5ac1bb71d9aa746edacde13428a75ebc4d859917742a63edc30
 WORKDIR /app
 COPY --from=build /app .
 RUN mkdir /data && chown "$APP_UID" /data
