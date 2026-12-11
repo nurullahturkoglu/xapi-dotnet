@@ -3,14 +3,14 @@
   "isRoot": true,
   "tools": {
     "dotnet-ef": {
-      "version": "10.0.14",
+      "version": "11.0.0",
       "commands": [
         "dotnet-ef"
       ],
       "rollForward": false
     },
     "docfx": {
-      "version": "2.81.0",
+      "version": "2.82.0",
       "commands": [
         "docfx"
       ],
