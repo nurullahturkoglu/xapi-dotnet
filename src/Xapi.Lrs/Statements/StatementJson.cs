@@ -11,14 +11,16 @@ internal static class StatementJson
 {
     public static readonly JsonWriterOptions WriterOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
-    public static ReadOnlyMemory<byte> Write(Statement statement, XapiVersion version, StatementFormat format = StatementFormat.Exact, IReadOnlyList<string>? acceptLanguages = null)
+    public static ReadOnlyMemory<byte> Write(Statement statement, XapiVersion version)
     {
         var buffer = new ArrayBufferWriter<byte>(1024);
-        using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
-        {
-            XapiJson.WriteStatement(writer, statement, version, format, acceptLanguages);
-        }
-
+        Write(buffer, statement, version);
         return buffer.WrittenMemory;
+    }
+
+    public static void Write(IBufferWriter<byte> buffer, Statement statement, XapiVersion version, StatementFormat format = StatementFormat.Exact, IReadOnlyList<string>? acceptLanguages = null)
+    {
+        using var writer = new Utf8JsonWriter(buffer, WriterOptions);
+        XapiJson.WriteStatement(writer, statement, version, format, acceptLanguages);
     }
 }

@@ -346,6 +346,12 @@ statements or document in the form must still fit `MaxStatementBytes` or `MaxDoc
 Responses with `attachments=true` are written as they are read: the statements first, then the data of one
 attachment at a time, so a response holds at most one attachment in memory.
 
+A page of statements is read into memory before it is sent, and for the `ids` and `canonical` formats so is the
+converted page, so that a failure is answered with an error instead of half a page. A `canonical` page repeats the
+LRS's definition of an Activity in every statement about it, so it can be much larger than the `exact` one. Lower
+`MaxStatementsPerPage` if definitions are large. A HEAD request for these two formats does not convert the
+statements, and its response has no `Content-Length`.
+
 ## xAPI versions
 
 Requests with `X-Experience-API-Version` `2.0` or `2.0.x` are handled as xAPI 2.0.0, and `1.0` or `1.0.x` as

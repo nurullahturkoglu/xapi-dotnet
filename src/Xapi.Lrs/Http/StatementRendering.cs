@@ -1,3 +1,4 @@
+using System.Buffers;
 using Xapi.Json;
 using Xapi.Lrs.Statements;
 using Xapi.Lrs.Storage;
@@ -19,19 +20,28 @@ internal static class StatementRendering
             return [.. statements.Select(s => s.Utf8Json)];
         }
 
-        var parsed = statements.Select(s => (Statement: Read(s), Version: VersionOf(s))).ToList();
+        var parsed = statements.Select(Read).ToList();
         IReadOnlyDictionary<Iri, Activity>? canonical = null;
         if (format == StatementFormat.Canonical)
         {
-            var ids = parsed.SelectMany(p => StatementIndex.Build(p.Statement).Activities).Select(a => a.Id).ToHashSet();
+            var ids = parsed.SelectMany(s => StatementIndex.Build(s).Activities).Select(a => a.Id).ToHashSet();
             canonical = await store.GetActivitiesAsync(ids, cancellationToken).ConfigureAwait(false);
         }
 
-        return parsed.ConvertAll(p => StatementJson.Write(
-            canonical is null ? p.Statement : WithCanonicalActivities(p.Statement, canonical),
-            p.Version,
-            format,
-            acceptLanguages));
+        // Written with the 2.0.0 rules whatever the version property says, which is kept: a 2.0 request can store a
+        // statement with version 1.0.3 and 2.0 properties
+        var buffer = new ArrayBufferWriter<byte>();
+        return parsed.ConvertAll(statement =>
+        {
+            buffer.ResetWrittenCount();
+            StatementJson.Write(
+                buffer,
+                canonical is null ? statement : WithCanonicalActivities(statement, canonical),
+                XapiVersion.V2_0_0,
+                format,
+                acceptLanguages);
+            return (ReadOnlyMemory<byte>)buffer.WrittenSpan.ToArray();
+        });
     }
 
     // "canonical": Activity Objects populated with the canonical definition as determined by the LRS. The LRS's
@@ -80,7 +90,4 @@ internal static class StatementRendering
             ? parsed.Value
             : throw new InvalidOperationException("A stored statement could not be read: " + string.Join("; ", parsed.Errors));
     }
-
-    private static XapiVersion VersionOf(StoredStatement stored) =>
-        stored.Version.StartsWith("2.", StringComparison.Ordinal) ? XapiVersion.V2_0_0 : XapiVersion.V1_0_3;
 }

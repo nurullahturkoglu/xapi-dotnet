@@ -25,7 +25,9 @@ internal static class StatementEndpoints
 
     private static readonly string[] SingleStatementParameters = ["statementId", "voidedStatementId", "format", "attachments"];
 
-    private static readonly JsonWriterOptions WriterOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    private static readonly byte[] ResultStart = "{\"statements\":["u8.ToArray();
+
+    private static readonly byte[] Separator = ","u8.ToArray();
 
     public static async Task<IResult> PutAsync(HttpContext http, StatementWriter writer, IOptions<XapiLrsOptions> options)
     {
@@ -206,8 +208,8 @@ internal static class StatementEndpoints
             return XapiResults.Problem(StatusCodes.Status404NotFound, $"No {(hasVoidedId ? "voided " : "")}statement with id {id} was found.");
         }
 
-        var rendered = await StatementRendering.RenderAsync([stored], format, AcceptLanguages(http.Request), store, http.RequestAborted).ConfigureAwait(false);
-        return await JsonOrMultipartAsync(store, rendered[0], [stored], attachments, stored.Stored, http.RequestAborted).ConfigureAwait(false);
+        var rendered = await RenderAsync(http, [stored], format, store).ConfigureAwait(false);
+        return await JsonOrMultipartAsync(store, rendered, [stored], attachments, stored.Stored, http.RequestAborted).ConfigureAwait(false);
     }
 
     private static async Task<IResult> QueryAsync(HttpContext http, IStatementStore store, XapiLrsOptions options, Dictionary<string, string> parameters)
@@ -246,21 +248,28 @@ internal static class StatementEndpoints
             activity?.SetTag(XapiTags.StatementCount, page.Statements.Count);
         }
 
-        var statements = await StatementRendering.RenderAsync(page.Statements, query.Format, AcceptLanguages(http.Request), store, http.RequestAborted).ConfigureAwait(false);
+        var statements = await RenderAsync(http, page.Statements, query.Format, store).ConfigureAwait(false);
 
         // 1.0.3 (Data 2.5) has "more" as an empty string on the last page; 2.0 allows that too
         var more = page.ContinuationToken is { } continuation ? StatementQueryReader.MoreUrl(http.Request, query, continuation) : "";
 
         // 4.1.6.1 GET: Last-Modified is the most recent stored time of the returned statements
         DateTimeOffset? lastModified = page.Statements.Count == 0 ? null : page.Statements.Max(s => s.Stored);
-        return await JsonOrMultipartAsync(store, WriteStatementResult(statements, more), page.Statements, query.Attachments, lastModified, http.RequestAborted).ConfigureAwait(false);
+        return await JsonOrMultipartAsync(store, statements is null ? null : StatementResult(statements, more), page.Statements, query.Attachments, lastModified, http.RequestAborted).ConfigureAwait(false);
     }
+
+    // Everything that can fail happens here, before the response starts. HEAD has no use for statements in another
+    // format than the stored one: null, and the response has no Content-Length, which RFC 9110, 9.3.2 allows.
+    private static async Task<IReadOnlyList<ReadOnlyMemory<byte>>?> RenderAsync(HttpContext http, IReadOnlyList<StoredStatement> statements, StatementFormat format, IStatementStore store) =>
+        HttpMethods.IsHead(http.Request.Method) && format != StatementFormat.Exact
+            ? null
+            : await StatementRendering.RenderAsync(statements, format, AcceptLanguages(http.Request), store, http.RequestAborted).ConfigureAwait(false);
 
     // 4.1.6.1 GET "attachments": true asks for the multipart format with the data of every attachment the LRS
     // holds for the returned statements; false for application/json without attachment data
     private static async Task<IResult> JsonOrMultipartAsync(
         IStatementStore store,
-        ReadOnlyMemory<byte> json,
+        IReadOnlyList<ReadOnlyMemory<byte>>? json,
         IReadOnlyList<StoredStatement> statements,
         bool attachments,
         DateTimeOffset? lastModified,
@@ -271,28 +280,28 @@ internal static class StatementEndpoints
             return XapiResults.Json(json, lastModified);
         }
 
-        var data = await store.GetAttachmentSummariesAsync([.. statements.Select(s => s.Id)], cancellationToken).ConfigureAwait(false);
+        IReadOnlyList<AttachmentSummary> data = json is null
+            ? []
+            : await store.GetAttachmentSummariesAsync([.. statements.Select(s => s.Id)], cancellationToken).ConfigureAwait(false);
         return new MultipartResponse(json, data, store, lastModified);
     }
 
-    private static ReadOnlyMemory<byte> WriteStatementResult(List<ReadOnlyMemory<byte>> statements, string more)
+    // The StatementResult object in pieces, so a page is written without copying its statements into one buffer
+    private static List<ReadOnlyMemory<byte>> StatementResult(IReadOnlyList<ReadOnlyMemory<byte>> statements, string more)
     {
-        var buffer = new ArrayBufferWriter<byte>();
-        using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
+        var pieces = new List<ReadOnlyMemory<byte>>((2 * statements.Count) + 2) { ResultStart };
+        for (var i = 0; i < statements.Count; i++)
         {
-            writer.WriteStartObject();
-            writer.WriteStartArray("statements");
-            foreach (var statement in statements)
+            if (i > 0)
             {
-                writer.WriteRawValue(statement.Span, skipInputValidation: true);
+                pieces.Add(Separator);
             }
 
-            writer.WriteEndArray();
-            writer.WriteString("more", more);
-            writer.WriteEndObject();
+            pieces.Add(statements[i]);
         }
 
-        return buffer.WrittenMemory;
+        pieces.Add(Encoding.UTF8.GetBytes($"],\"more\":\"{JsonEncodedText.Encode(more, JavaScriptEncoder.UnsafeRelaxedJsonEscaping)}\"}}"));
+        return pieces;
     }
 
     private static bool MayRead(XapiCaller caller, StoredStatement statement) =>
