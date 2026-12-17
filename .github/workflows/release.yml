@@ -93,9 +93,15 @@ jobs:
             artifacts/release-notes.md
           if-no-files-found: error
 
+  conformance:
+    name: Conformance
+    permissions:
+      contents: read
+    uses: ./.github/workflows/conformance.yml
+
   publish:
     name: Publish to nuget.org
-    needs: build
+    needs: [build, conformance]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # The nuget environment has a required reviewer: nothing below runs until the maintainer approves it

@@ -292,8 +292,10 @@ Unity package in `src/Xapi.Unity` is installed from git, so its `package.json` h
 2. Tag the merge commit and push the tag: `git tag vX.Y.Z && git push origin vX.Y.Z`. Previews use
    `vX.Y.Z-preview.N`.
 3. The `Release` workflow builds, tests and packs, checks that the package versions match the tag and that
-   `CHANGELOG.md` has a section for it, and attests build provenance for the nupkgs. It then waits for
-   approval of the `nuget` environment.
+   `CHANGELOG.md` has a section for it, and attests build provenance for the nupkgs. It also runs the
+   conformance workflow on the tagged commit, both batteries on both databases. When all of that has passed,
+   it waits for approval of the `nuget` environment. If a conformance job fails for a reason outside the
+   code, such as a failed download, re-run the failed jobs.
 4. Review the run and approve the `nuget` environment in GitHub. The workflow then publishes to nuget.org
    with trusted publishing and creates a draft GitHub release with the notes from `CHANGELOG.md`. The same
    approval releases the `samples/LrsHost` image: the `image` job builds it from the tagged commit for

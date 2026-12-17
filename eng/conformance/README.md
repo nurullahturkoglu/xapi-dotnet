@@ -1,6 +1,6 @@
 # Conformance testing
 
-This directory runs the [ADL LRS Conformance Test Suite](https://github.com/adlnet/lrs-conformance-test-suite) (CTS) against an LRS and decides from the suite's JSON log whether the run passed. `.github/workflows/conformance.yml` runs it on every push to `main` and every pull request, and `run-local.sh` runs the same steps on your machine.
+This directory runs the [ADL LRS Conformance Test Suite](https://github.com/adlnet/lrs-conformance-test-suite) (CTS) against an LRS and decides from the suite's JSON log whether the run passed. `.github/workflows/conformance.yml` runs it on every push to `main`, every pull request and, called by `release.yml`, every release tag, and `run-local.sh` runs the same steps on your machine.
 
 Until our own LRS exists (milestone M4), the target is [lrsql](https://github.com/yetanalytics/lrsql), a conformant reference LRS. It passes all 1435 tests of the xAPI 2.0.0 battery and all 1365 of the 1.0.3 battery, so these runs check the pipeline itself. From M4 on the same job also runs against `samples/LrsHost`.
 

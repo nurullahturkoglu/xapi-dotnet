@@ -1,9 +1,9 @@
 # Conformance
 
-The LRS in this repository is tested with the
-[ADL LRS Conformance Test Suite](https://github.com/adlnet/lrs-conformance-test-suite) on every pull request
-and every push to `main`. This page explains how the suite runs, where the results stand, and where the suite
-and the standard disagree.
+The LRS in this repository is tested with the [ADL LRS Conformance Test
+Suite](https://github.com/adlnet/lrs-conformance-test-suite) on every pull request, every push to `main` and,
+before anything is published, the tagged commit of every release. This page explains how the suite runs, where
+the results stand, and where the suite and the standard disagree.
 
 Passing tests of the suite is not a certification, and the project does not claim to be certified or
 endorsed by ADL. Results are stated as numbers: which suite commit, which of our commits, how many tests pass
