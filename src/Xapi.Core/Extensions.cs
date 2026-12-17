@@ -135,20 +135,10 @@ public sealed class Extensions : IReadOnlyDictionary<Iri, JsonElement>, IEquatab
             return true;
         }
 
-        if (_entries.Length != other._entries.Length)
-        {
-            return false;
-        }
+        return _entries.Length == other._entries.Length &&
+               JsonValueComparer.MembersEqual(Named(_entries), Named(other._entries), comparison);
 
-        foreach (var entry in _entries)
-        {
-            var match = Array.FindIndex(other._entries, e => string.Equals(e.Key.Value, entry.Key.Value, comparison));
-            if (match < 0 || !JsonValueComparer.DeepEquals(entry.Value, other._entries[match].Value, comparison))
-            {
-                return false;
-            }
-        }
-
-        return true;
+        static IEnumerable<KeyValuePair<string, JsonElement>> Named(KeyValuePair<Iri, JsonElement>[] entries) =>
+            entries.Select(e => new KeyValuePair<string, JsonElement>(e.Key.Value, e.Value));
     }
 }

@@ -1,10 +1,11 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 
 namespace Xapi.Internal;
 
 /// <summary>
 /// Deep JSON value comparison: objects as unordered property sets, arrays in order, numbers by value.
-/// Written by hand because JsonElement.DeepEquals is not part of every target and cannot ignore case.
+/// Written by hand because JsonElement.DeepEquals cannot ignore case.
 /// </summary>
 internal static class JsonValueComparer
 {
@@ -18,7 +19,8 @@ internal static class JsonValueComparer
         switch (left.ValueKind)
         {
             case JsonValueKind.Object:
-                return ObjectEquals(left, right, stringComparison);
+                return left.GetPropertyCount() == right.GetPropertyCount() &&
+                       MembersEqual(Members(left), Members(right), stringComparison);
             case JsonValueKind.Array:
                 if (left.GetArrayLength() != right.GetArrayLength())
                 {
@@ -55,40 +57,83 @@ internal static class JsonValueComparer
             _ => (int)element.ValueKind,
         };
 
-    private static bool ObjectEquals(JsonElement left, JsonElement right, StringComparison stringComparison)
+    /// <summary>
+    /// Whether two equally long lists of named values are the same in any order. Each value on the right matches one
+    /// on the left, so names that repeat, or that differ only in an ignored case, are told apart by their values.
+    /// </summary>
+    public static bool MembersEqual(
+        IEnumerable<KeyValuePair<string, JsonElement>> left,
+        IEnumerable<KeyValuePair<string, JsonElement>> right,
+        StringComparison stringComparison)
     {
-        var rightProperties = new List<JsonProperty>();
-        foreach (var property in right.EnumerateObject())
+        // For each name, a linked list through next of the right members not matched yet, in their order
+        var candidates = right.ToArray();
+        var next = new int[candidates.Length];
+        var first = new Dictionary<string, int>(
+            candidates.Length,
+            stringComparison == StringComparison.Ordinal ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+        for (var i = candidates.Length - 1; i >= 0; i--)
         {
-            rightProperties.Add(property);
+            next[i] = first.TryGetValue(candidates[i].Key, out var following) ? following : -1;
+            first[candidates[i].Key] = i;
         }
 
-        var count = 0;
-        foreach (var property in left.EnumerateObject())
+        foreach (var member in left)
         {
-            count++;
-            var match = rightProperties.FindIndex(p => string.Equals(p.Name, property.Name, stringComparison));
-            if (match < 0 || !DeepEquals(property.Value, rightProperties[match].Value, stringComparison))
+            if (!first.TryGetValue(member.Key, out var index))
             {
                 return false;
             }
+
+            var previous = -1;
+            while (index >= 0 && !DeepEquals(member.Value, candidates[index].Value, stringComparison))
+            {
+                previous = index;
+                index = next[index];
+            }
+
+            if (index < 0)
+            {
+                return false;
+            }
+
+            if (previous < 0)
+            {
+                first[member.Key] = next[index];
+            }
+            else
+            {
+                next[previous] = next[index];
+            }
         }
 
-        return count == rightProperties.Count;
+        return true;
     }
+
+    private static IEnumerable<KeyValuePair<string, JsonElement>> Members(JsonElement element) =>
+        element.EnumerateObject().Select(p => new KeyValuePair<string, JsonElement>(p.Name, p.Value));
 
     private static bool NumberEquals(JsonElement left, JsonElement right)
     {
-        if (left.TryGetDecimal(out var l) && right.TryGetDecimal(out var r))
+        var l = JsonMarshal.GetRawUtf8Value(left);
+        var r = JsonMarshal.GetRawUtf8Value(right);
+        return l.SequenceEqual(r) || (HasShortExponent(l) && HasShortExponent(r) && JsonElement.DeepEquals(left, right));
+    }
+
+    // JsonElement.DeepEquals compares numbers exactly, but throws or wraps around when an exponent does not fit an int
+    private static bool HasShortExponent(ReadOnlySpan<byte> number)
+    {
+        var start = number.IndexOfAny((byte)'e', (byte)'E') + 1;
+        if (start == 0)
         {
-            return l == r;
+            return true;
         }
 
-        if (left.TryGetDouble(out var ld) && right.TryGetDouble(out var rd))
+        while (start < number.Length && number[start] is (byte)'+' or (byte)'-' or (byte)'0')
         {
-            return ld.Equals(rd);
+            start++;
         }
 
-        return string.Equals(left.GetRawText(), right.GetRawText(), StringComparison.OrdinalIgnoreCase);
+        return number.Length - start <= 9;
     }
 }

@@ -170,4 +170,40 @@ public class StatementEquivalenceTests
     [Fact]
     public void Arguments_must_not_be_null() =>
         Assert.Throws<ArgumentNullException>(() => StatementEquivalence.AreEquivalent(Base, null!));
+
+    [Theory]
+    [InlineData("""{"x":1,"X":2}""", """{"x":1,"X":2}""")]
+    [InlineData("""{"x":1,"X":2}""", """{"X":1,"x":2}""")]
+    [InlineData("""{"x":{"a":1,"A":2},"X":{"a":3,"A":4}}""", """{"X":{"A":1,"a":2},"x":{"A":3,"a":4}}""")]
+    public void Extension_properties_that_differ_only_in_case_match_one_to_one(string left, string right) =>
+        Same(WithExtension(left), WithExtension(right));
+
+    [Theory]
+    [InlineData("""{"x":1,"X":1}""", """{"x":1,"y":2}""")]
+    [InlineData("""{"x":1,"X":1}""", """{"x":1,"X":2}""")]
+    public void An_extension_property_is_matched_only_once(string left, string right) =>
+        Different(WithExtension(left), WithExtension(right));
+
+    [Fact]
+    public void Extension_keys_that_differ_only_in_case_match_one_to_one()
+    {
+        var lower = new Iri("http://example.com/x");
+        var upper = new Iri("http://example.com/X");
+        Same(
+            WithExtensions(Extensions.Create(lower, Json("1")).With(upper, Json("2"))),
+            WithExtensions(Extensions.Create(lower, Json("1")).With(upper, Json("2"))));
+        Different(
+            WithExtensions(Extensions.Create(lower, Json("1")).With(upper, Json("1"))),
+            WithExtensions(Extensions.Create(lower, Json("1")).With(new Iri("http://example.com/y"), Json("2"))));
+    }
+
+    [Fact]
+    public void Very_long_durations_compare_without_overflow() =>
+        Same(
+            Base with { Result = new Result { Duration = XapiDuration.Parse("PT1000000000000000000000000000S") } },
+            Base with { Result = new Result { Duration = XapiDuration.Parse("PT1000000000000000000000000000S") } });
+
+    private static Statement WithExtension(string value) => WithExtensions(Extensions.Create(new Iri("http://example.com/ext"), Json(value)));
+
+    private static Statement WithExtensions(Extensions extensions) => Base with { Result = new Result { Extensions = extensions } };
 }

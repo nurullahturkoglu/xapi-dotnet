@@ -56,4 +56,37 @@ public class ExtensionsTests
         Assert.Equal(3, extensions[Key].GetInt32());
         Assert.True(extensions.ContainsKey(other));
     }
+
+    [Theory]
+    [InlineData("1e-30", "0")]
+    [InlineData("1e400", "2e400")]
+    [InlineData("0.1", "0.10000000000000000000000000000001")]
+    [InlineData("1e99999999999", "1e99999999998")]
+    [InlineData("10e2147483647", "1e-2147483648")]
+    public void Numbers_that_differ_only_beyond_decimal_or_double_are_not_equal(string left, string right) =>
+        Assert.NotEqual(Extensions.Create(Key, Value(left)), Extensions.Create(Key, Value(right)));
+
+    [Theory]
+    [InlineData("1", "1.0")]
+    [InlineData("0", "-0.0")]
+    [InlineData("1e400", "10E+399")]
+    [InlineData("1e-0000000000030", "0.1e-29")]
+    [InlineData("1e99999999999", "1e99999999999")]
+    public void Numbers_compare_by_value_however_they_are_written(string left, string right)
+    {
+        var a = Extensions.Create(Key, Value(left));
+        var b = Extensions.Create(Key, Value(right));
+        Assert.Equal(a, b);
+        Assert.Equal(a.GetHashCode(), b.GetHashCode());
+    }
+
+    [Fact]
+    public void A_value_with_a_repeated_property_equals_itself()
+    {
+        var a = Extensions.Create(Key, Value("""{"x":1,"x":2}"""));
+        var b = Extensions.Create(Key, Value("""{"x":1,"x":2}"""));
+        Assert.Equal(a, b);
+        Assert.Equal(a.GetHashCode(), b.GetHashCode());
+        Assert.NotEqual(a, Extensions.Create(Key, Value("""{"x":1,"x":1}""")));
+    }
 }
