@@ -224,10 +224,8 @@ internal sealed partial class EfStatementStore(
         var rows = conditions.Skip(1).Aggregate(visible, (query, condition) => query.Where(condition.Match));
         var ranges = driver.Ranges(rows).Select(keys => First(keys, filter.Ascending, take * driver.RowsPerStatement)).ToList();
 
-        if (await StatementRefMatchesAsync(context, filter, conditions, bounds, cancellationToken).ConfigureAwait(false) is { } ancestors)
-        {
-            ranges.Add(First(visible.Where(s => ancestors.Contains(s.Pk)).Select(s => s.Pk), filter.Ascending, take));
-        }
+        var ancestors = await StatementRefMatchesAsync(context, filter, conditions, bounds, cancellationToken).ConfigureAwait(false);
+        ranges.Add(First(visible.Where(s => ancestors.Contains(s.Pk)).Select(s => s.Pk), filter.Ascending, take));
 
         return ranges.Aggregate(Queryable.Concat);
     }
@@ -235,7 +233,7 @@ internal sealed partial class EfStatementStore(
     // 4.1.6.1 "Filter Conditions for StatementRefs": a statement also matches when a statement it targets matches,
     // recursively (xapi_statement_ref holds every id reached), and voided targets count (4.1.6.1 "Voided
     // Statements": statements targeting a voided statement are returned). The keys of those statements within the
-    // bounds, or null when there cannot be any.
+    // bounds.
     //
     // Unlike the other ranges this one cannot stop after a page, because targets are not in the order of the
     // statements that reach them. It can start from either side: from the xapi_statement_ref rows within the
@@ -245,8 +243,9 @@ internal sealed partial class EfStatementStore(
     // the rows; for a learner, a registration or a verb no statement has, the matches. PostgreSQL chooses from its
     // statistics. SQLite has none unless ANALYZE has run and always starts from the rows, so there the rows are
     // counted first (up to MaxStatementRefsCounted), then the matches up to that number, and the smaller side goes
-    // first. The counts only choose the plan; both plans return the same keys.
-    private static async Task<IQueryable<Guid>?> StatementRefMatchesAsync(
+    // first. The counts only choose the plan; both plans return the same keys. A count of zero does not leave this
+    // range out either: a batch can be stored between the counts and the page.
+    private static async Task<IQueryable<Guid>> StatementRefMatchesAsync(
         XapiLrsDbContext context,
         StatementFilter filter,
         List<Condition> conditions,
@@ -270,7 +269,7 @@ internal sealed partial class EfStatementStore(
             .ConfigureAwait(false);
         if (referenceCount == 0)
         {
-            return null;
+            return fromReferences;
         }
 
         // The bounds apply to the statement returned, not to its target
@@ -280,11 +279,6 @@ internal sealed partial class EfStatementStore(
         var targetCount = await targetRanges.Select(keys => First(keys, filter.Ascending, referenceCount)).Aggregate(Queryable.Concat)
             .CountAsync(cancellationToken)
             .ConfigureAwait(false);
-        if (targetCount == 0)
-        {
-            return null;
-        }
-
         if (targetCount >= referenceCount)
         {
             return fromReferences;
@@ -546,56 +540,67 @@ internal sealed partial class EfStatementStore(
     // xapi_statement_ref holds, for each statement whose object is a StatementRef, every statement id it reaches
     // by following StatementRefs (IEEE 9274.1.1, 4.1.6.1 "Filter Conditions for StatementRefs" applies
     // recursively). Targets need not exist yet; when one arrives later, the statements that already reach it
-    // inherit what it reaches.
+    // inherit what it reaches. A chain of n references has n * n / 2 rows, so the stored part is read in two
+    // queries and the batch is followed in memory.
     private static async Task AddStatementRefsAsync(XapiLrsDbContext context, List<(StatementRecord Record, StatementIndex Index)> inserted, CancellationToken cancellationToken)
     {
-        foreach (var (record, _) in inserted)
+        var targets = inserted
+            .Where(i => i.Record.Statement.Object is StatementRef)
+            .ToDictionary(i => i.Record.Id, i => ((StatementRef)i.Record.Statement.Object).Id);
+        if (targets.Count == 0)
         {
-            if (record.Statement.Object is not StatementRef target)
-            {
-                continue;
-            }
+            return;
+        }
 
-            var reached = new HashSet<Guid> { target.Id };
-            var targetPk = await context.Statements
-                .Where(s => s.StatementId == target.Id)
-                .Select(s => (Guid?)s.Pk)
-                .FirstOrDefaultAsync(cancellationToken)
-                .ConfigureAwait(false);
-            if (targetPk is { } pk)
-            {
-                reached.UnionWith(await context.StatementRefs
-                    .Where(r => r.AncestorPk == pk)
-                    .Select(r => r.DescendantId)
-                    .ToListAsync(cancellationToken)
-                    .ConfigureAwait(false));
-            }
-
-            foreach (var id in reached)
-            {
-                context.StatementRefs.Add(new StatementRefEntity { AncestorPk = record.Key, DescendantId = id });
-            }
-
-            var ancestors = await context.StatementRefs
-                .Where(r => r.DescendantId == record.Id)
-                .Select(r => r.AncestorPk)
-                .Distinct()
+        var storedTargets = targets.Values.Where(t => !targets.ContainsKey(t)).Distinct().ToList();
+        var reachedByTarget = (await context.Statements
+                .Where(s => storedTargets.Contains(s.StatementId))
+                .Join(context.StatementRefs, s => s.Pk, r => r.AncestorPk, (s, r) => new { s.StatementId, r.DescendantId })
                 .ToListAsync(cancellationToken)
-                .ConfigureAwait(false);
-            foreach (var ancestor in ancestors)
+                .ConfigureAwait(false))
+            .ToLookup(r => r.StatementId, r => r.DescendantId);
+
+        // Every id the stored statements that reach one of the batch already have
+        var ids = targets.Keys.ToList();
+        var ancestors = context.StatementRefs.Where(r => ids.Contains(r.DescendantId)).Select(r => r.AncestorPk);
+        var reachedByAncestor = (await context.StatementRefs
+                .Where(r => ancestors.Contains(r.AncestorPk))
+                .Select(r => new { r.AncestorPk, r.DescendantId })
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false))
+            .ToLookup(r => r.AncestorPk, r => r.DescendantId);
+
+        foreach (var (record, _) in inserted.Where(i => targets.ContainsKey(i.Record.Id)))
+        {
+            context.StatementRefs.AddRange(ReachedFrom(record.Id).Select(id => new StatementRefEntity { AncestorPk = record.Key, DescendantId = id }));
+        }
+
+        foreach (var ancestor in reachedByAncestor)
+        {
+            var known = ancestor.ToHashSet();
+            var added = known.Where(targets.ContainsKey).SelectMany(ReachedFrom).Distinct().Where(id => !known.Contains(id)).ToList();
+            context.StatementRefs.AddRange(added.Select(id => new StatementRefEntity { AncestorPk = ancestor.Key, DescendantId = id }));
+        }
+
+        await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+        // What a statement of the batch reaches. A statement has one target, so this follows a single chain, which
+        // can go from the batch through stored statements and back.
+        HashSet<Guid> ReachedFrom(Guid id)
+        {
+            var reached = new HashSet<Guid>();
+            Guid? next = id;
+            while (next is { } current && targets.TryGetValue(current, out var target) && reached.Add(target))
             {
-                var known = await context.StatementRefs
-                    .Where(r => r.AncestorPk == ancestor)
-                    .Select(r => r.DescendantId)
-                    .ToListAsync(cancellationToken)
-                    .ConfigureAwait(false);
-                foreach (var id in reached.Except(known))
+                next = target;
+                if (!targets.ContainsKey(target))
                 {
-                    context.StatementRefs.Add(new StatementRefEntity { AncestorPk = ancestor, DescendantId = id });
+                    var stored = reachedByTarget[target].Where(reached.Add).ToList();
+                    next = stored.Where(targets.ContainsKey).Select(i => (Guid?)i).FirstOrDefault();
                 }
             }
 
-            await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            return reached;
         }
     }
 

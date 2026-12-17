@@ -571,4 +571,28 @@ public class StatementQueryTests(LrsHosts hosts)
 
     private static DateTimeOffset TruncateToSeconds(DateTimeOffset value) =>
         new(value.Ticks - (value.Ticks % TimeSpan.TicksPerSecond), value.Offset);
+
+    // On SQLite the StatementRefs are counted before the page is read (StatementRefMatchesAsync)
+    [Fact]
+    public async Task A_batch_stored_between_counting_the_StatementRefs_and_reading_the_page_is_returned_whole()
+    {
+        var pause = new CommandPause(sql => sql.Contains("COUNT(*)", StringComparison.Ordinal) && sql.Contains("xapi_statement_ref", StringComparison.Ordinal), afterwards: true);
+        var app = await hosts.CreateAsync(TestDatabase.Sqlite, services => Interception.Add(services, pause));
+        var client = app.Client();
+        var verb = NewIri("verbs");
+        var target = Guid.NewGuid();
+        var reference = Guid.NewGuid();
+
+        pause.Arm();
+        var query = client.QueryAsync(Query(("verb", verb)));
+        await pause.Reached;
+        using (var post = await client.PostStatementsAsync(new JsonArray(Statement(target, verb: verb), Referencing(target, reference))))
+        {
+            Assert.Equal(HttpStatusCode.OK, post.StatusCode);
+        }
+
+        pause.Resume();
+
+        Assert.Equal([reference, target], Ids(await query));
+    }
 }
