@@ -128,7 +128,7 @@ the source-generated configuration binder; that binds the same way but ignores k
 | Package | Builder method | Notes |
 | --- | --- | --- |
 | `Xapi.Lrs.Sqlite` | `UseSqlite(connectionString)` | WAL mode and a 30 second busy timeout. Statement writes take the write lock when their transaction begins (`BEGIN IMMEDIATE`), so concurrent writers wait for each other instead of failing. Suits one server. |
-| `Xapi.Lrs.PostgreSql` | `UsePostgreSql(connectionString)` | For several app instances sharing one database. PostgreSQL cannot index values over about 2.7 KB, so a statement or document request with a longer IRI, agent identifier or document id gets 400. |
+| `Xapi.Lrs.PostgreSql` | `UsePostgreSql(connectionString)` | For several app instances sharing one database; see [Several instances on one database](#several-instances-on-one-database) for a limitation. PostgreSQL cannot index values over about 2.7 KB, so a statement or document request with a longer IRI, agent identifier or document id gets 400. |
 
 <!-- snippet: lrs-postgresql -->
 ```csharp
@@ -141,6 +141,19 @@ Each statement is stored once, as the JSON that was received, with separate tabl
 activities and statement references the query filters use. Attachment data is stored once per SHA-2, and
 documents with their SHA-1 ETag. The
 schema is the same on both databases.
+
+### Several instances on one database
+
+`X-Experience-API-Consistent-Through` promises that every statement stored up to that time can be read. Each app
+instance computes it from the writes it is handling itself and does not know about writes in progress on the
+others. With one instance the promise holds. With several, a statement that another instance is still writing can
+become visible later with a `stored` time before a header value a client has already received.
+
+A client that reads new statements by setting `since` to the last header value, or to the last `stored` time it
+saw, can miss such a statement. When several instances share a database, let each read overlap the one before: set
+`since` earlier by more than the slowest statement write takes (a minute is ample in most cases), and skip
+statements whose `id` was already processed. A client that only follows `more` links in ascending order has the
+same gap, because it does not return to the pages it has read.
 
 ### Migrations
 
