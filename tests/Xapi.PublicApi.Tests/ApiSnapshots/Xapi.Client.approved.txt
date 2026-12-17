@@ -87,6 +87,12 @@ namespace Xapi.Client
         public static Xapi.Iri SignatureUsageType { get; }
         public static Xapi.Client.SignedStatement Sign(Xapi.Statement statement, System.Security.Cryptography.RSA privateKey, Xapi.XapiVersion version, System.Security.Cryptography.HashAlgorithmName hashAlgorithm = default, System.Collections.Generic.IReadOnlyList<System.Security.Cryptography.X509Certificates.X509Certificate2>? certificateChain = null) { }
     }
+    public sealed record StatementWithAttachments : System.IEquatable<Xapi.Client.StatementWithAttachments>
+    {
+        public StatementWithAttachments(Xapi.Statement statement, Xapi.XapiList<Xapi.Client.AttachmentPayload> attachments) { }
+        public Xapi.XapiList<Xapi.Client.AttachmentPayload> Attachments { get; init; }
+        public Xapi.Statement Statement { get; init; }
+    }
     public class XapiClient
     {
         protected XapiClient() { }
@@ -102,8 +108,10 @@ namespace Xapi.Client
         public virtual System.Threading.Tasks.Task<Xapi.Person> GetPersonAsync(Xapi.Agent agent, System.Threading.CancellationToken cancellationToken = default) { }
         public virtual System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<string>> GetStateIdsAsync(Xapi.Iri activityId, Xapi.Agent agent, System.Guid? registration = default, System.DateTimeOffset? since = default, System.Threading.CancellationToken cancellationToken = default) { }
         public virtual System.Threading.Tasks.Task<Xapi.Statement?> GetStatementAsync(System.Guid id, Xapi.Json.StatementFormat format = 0, System.Threading.CancellationToken cancellationToken = default) { }
+        public virtual System.Threading.Tasks.Task<Xapi.Client.StatementWithAttachments?> GetStatementWithAttachmentsAsync(System.Guid id, Xapi.Json.StatementFormat format = 0, System.Threading.CancellationToken cancellationToken = default) { }
         public virtual System.Threading.Tasks.Task<Xapi.XapiVersion> GetVersionAsync(System.Threading.CancellationToken cancellationToken = default) { }
         public virtual System.Threading.Tasks.Task<Xapi.Statement?> GetVoidedStatementAsync(System.Guid id, Xapi.Json.StatementFormat format = 0, System.Threading.CancellationToken cancellationToken = default) { }
+        public virtual System.Threading.Tasks.Task<Xapi.Client.StatementWithAttachments?> GetVoidedStatementWithAttachmentsAsync(System.Guid id, Xapi.Json.StatementFormat format = 0, System.Threading.CancellationToken cancellationToken = default) { }
         public virtual System.Threading.Tasks.Task MergeDocumentAsync(Xapi.Client.DocumentKey key, System.Text.Json.JsonElement json, Xapi.Client.DocumentPrecondition? precondition = null, System.Threading.CancellationToken cancellationToken = default) { }
         public virtual System.Threading.Tasks.Task PutDocumentAsync(Xapi.Client.DocumentKey key, Xapi.Client.XapiDocument document, Xapi.Client.DocumentPrecondition? precondition = null, System.Threading.CancellationToken cancellationToken = default) { }
         public virtual System.Collections.Generic.IAsyncEnumerable<Xapi.Statement> QueryAllStatementsAsync(Xapi.Client.StatementQuery query, System.Threading.CancellationToken cancellationToken = default) { }

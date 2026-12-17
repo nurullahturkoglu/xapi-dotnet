@@ -72,6 +72,14 @@ public partial class XapiClient
     public virtual Task<Statement?> GetStatementAsync(Guid id, StatementFormat format = StatementFormat.Exact, CancellationToken cancellationToken = default) =>
         GetSingleStatementAsync("statementId", id, format, cancellationToken);
 
+    /// <summary>Fetches one Statement by id with its attachment data (<c>attachments=true</c>). Voided Statements are not returned.</summary>
+    /// <param name="id">The Statement id.</param>
+    /// <param name="format">How much of Agents, Activities and Verbs to return.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The Statement and its attachment data, or <see langword="null"/> when the LRS answers 404.</returns>
+    public virtual Task<StatementWithAttachments?> GetStatementWithAttachmentsAsync(Guid id, StatementFormat format = StatementFormat.Exact, CancellationToken cancellationToken = default) =>
+        GetSingleWithAttachmentsAsync("statementId", id, format, attachments: true, cancellationToken);
+
     /// <summary>Fetches one voided Statement by id (<c>voidedStatementId</c>).</summary>
     /// <param name="id">The id of the voided Statement (not of the voiding one).</param>
     /// <param name="format">How much of Agents, Activities and Verbs to return.</param>
@@ -79,6 +87,14 @@ public partial class XapiClient
     /// <returns>The Statement, or <see langword="null"/> when the LRS answers 404.</returns>
     public virtual Task<Statement?> GetVoidedStatementAsync(Guid id, StatementFormat format = StatementFormat.Exact, CancellationToken cancellationToken = default) =>
         GetSingleStatementAsync("voidedStatementId", id, format, cancellationToken);
+
+    /// <summary>Fetches one voided Statement by id with its attachment data (<c>attachments=true</c>).</summary>
+    /// <param name="id">The id of the voided Statement (not of the voiding one).</param>
+    /// <param name="format">How much of Agents, Activities and Verbs to return.</param>
+    /// <param name="cancellationToken">Cancels the request.</param>
+    /// <returns>The Statement and its attachment data, or <see langword="null"/> when the LRS answers 404.</returns>
+    public virtual Task<StatementWithAttachments?> GetVoidedStatementWithAttachmentsAsync(Guid id, StatementFormat format = StatementFormat.Exact, CancellationToken cancellationToken = default) =>
+        GetSingleWithAttachmentsAsync("voidedStatementId", id, format, attachments: true, cancellationToken);
 
     /// <summary>Fetches the first page of a Statement query.</summary>
     /// <param name="query">Filters and options.</param>
@@ -203,10 +219,13 @@ public partial class XapiClient
         }
     }
 
-    private async Task<Statement?> GetSingleStatementAsync(string parameter, Guid id, StatementFormat format, CancellationToken cancellationToken)
+    private async Task<Statement?> GetSingleStatementAsync(string parameter, Guid id, StatementFormat format, CancellationToken cancellationToken) =>
+        (await GetSingleWithAttachmentsAsync(parameter, id, format, attachments: false, cancellationToken).ConfigureAwait(false))?.Statement;
+
+    private async Task<StatementWithAttachments?> GetSingleWithAttachmentsAsync(string parameter, Guid id, StatementFormat format, bool attachments, CancellationToken cancellationToken)
     {
         var version = await VersionAsync(cancellationToken).ConfigureAwait(false);
-        var query = new QueryBuilder().Add(parameter, id).Add("format", format);
+        var query = new QueryBuilder().Add(parameter, id).Add("format", format).AddFlag("attachments", attachments);
         using var response = await SendAsync(HttpMethod.Get, StatementsResource, query, null, null, version, cancellationToken).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
@@ -214,11 +233,15 @@ public partial class XapiClient
         }
 
         await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
-        var (json, _) = await ReadStatementBodyAsync(response, cancellationToken).ConfigureAwait(false);
+        var (json, payloads) = await ReadStatementBodyAsync(response, cancellationToken).ConfigureAwait(false);
         var statement = ParsedOrThrow(XapiJson.ParseStatement(json, version, XapiReadMode.Lenient), response, json, "a Statement");
-        return statement.Id is null || statement.Id == id
-            ? statement
-            : throw Unusable(response, json, $"returned the Statement {statement.Id} for the id {id}");
+        if (statement.Id is not null && statement.Id != id)
+        {
+            throw Unusable(response, json, $"returned the Statement {statement.Id} for the id {id}");
+        }
+
+        EnsureReferenced(response, json, [statement], payloads);
+        return new StatementWithAttachments(statement, payloads);
     }
 
     private Uri ResolveMore(Uri more)

@@ -222,6 +222,47 @@ public class MultipartTests
         Assert.Equal([nested], result.Attachments);
     }
 
+    [Theory]
+    [InlineData(false, "statementId")]
+    [InlineData(true, "voidedStatementId")]
+    public async Task One_statement_is_fetched_with_its_attachment_data(bool voided, string parameter)
+    {
+        var (client, handler) = TestClient.Create();
+        var payload = AttachmentPayload.Create(BinaryContent, "image/png");
+        var statement = Samples.Statement(Samples.Id(1)) with { Attachments = [payload.ToAttachment(UsageType, Display)] };
+        var body = MultipartMixed.Write("b", Encoding.UTF8.GetBytes(XapiJson.SerializeStatement(statement, XapiVersion.V2_0_0)), [payload]);
+        handler.Respond(_ => FakeHandler.Response(HttpStatusCode.OK, body, "multipart/mixed; boundary=b"));
+
+        var result = voided
+            ? await client.GetVoidedStatementWithAttachmentsAsync(Samples.Id(1), cancellationToken: Ct)
+            : await client.GetStatementWithAttachmentsAsync(Samples.Id(1), cancellationToken: Ct);
+
+        Assert.NotNull(result);
+        Assert.Equal(statement, result.Statement);
+        Assert.Equal(BinaryContent, Assert.Single(result.Attachments).Content.ToArray());
+        Assert.Equal([new(parameter, Samples.Id(1).ToString()), new("attachments", "true")], handler.Single.QueryParameters);
+    }
+
+    [Fact]
+    public async Task Statement_fetched_with_attachments_may_have_none()
+    {
+        var (client, handler) = TestClient.Create();
+        handler.RespondJson(Samples.StoredJson(Samples.Id(1), XapiVersion.V2_0_0));
+
+        var result = await client.GetStatementWithAttachmentsAsync(Samples.Id(1), cancellationToken: Ct);
+
+        Assert.Empty(Assert.IsType<StatementWithAttachments>(result).Attachments);
+    }
+
+    [Fact]
+    public async Task Statement_with_attachments_is_null_on_404()
+    {
+        var (client, handler) = TestClient.Create();
+        handler.Respond(_ => new HttpResponseMessage(HttpStatusCode.NotFound));
+
+        Assert.Null(await client.GetStatementWithAttachmentsAsync(Samples.Id(1), cancellationToken: Ct));
+    }
+
     [Fact]
     public void Reads_the_example_of_the_specification()
     {

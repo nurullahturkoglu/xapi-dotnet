@@ -117,6 +117,8 @@ var voided = await client.GetVoidedStatementAsync(ids[1]);
 - `SaveStatementsAsync` sends one POST; the LRS stores all statements or none. An empty list returns at once.
 - `GetStatementAsync` returns `null` when the LRS answers 404. Voided statements are only returned by
   `GetVoidedStatementAsync`. Both take a `StatementFormat` (`Exact`, `Ids` or `Canonical`).
+  `GetStatementWithAttachmentsAsync` and `GetVoidedStatementWithAttachmentsAsync` also return the
+  [attachment data](#attachments).
 - `VoidStatementAsync` stores a statement with the `voided` verb and a StatementRef to the voided one, and
   returns the voiding statement's id.
 
@@ -233,7 +235,17 @@ With `ValidateBeforeSend`, every Attachment without a `fileUrl` needs a payload 
 code `attachment.payload.missing`), and every payload needs an Attachment (`attachment.payload.unreferenced`,
 whose path is the payload's index in the list, such as `attachments[0]`, since payloads are not part of the
 JSON). Both codes are constants on `XapiErrorCodes`.
-Attachments that only point to a `fileUrl` need no payload. The client integration tests send and receive
+Attachments that only point to a `fileUrl` need no payload.
+
+To fetch one statement by id together with its data, for example to check a signature, use
+`GetStatementWithAttachmentsAsync`, or `GetVoidedStatementWithAttachmentsAsync` when it has been voided. Both
+return a `StatementWithAttachments` (`Statement` and `Attachments`), or `null` on 404.
+
+Received data must match its declared SHA-2 and belong to an Attachment of a returned statement; otherwise the
+call throws `XapiHttpException`. An LRS may leave data out, so look payloads up by `Sha2` instead of expecting
+one for every Attachment.
+
+The client integration tests send and receive
 attachments against lrsql, and the LRS tests against `Xapi.Lrs`.
 
 `StatementSigner` signs a statement and returns it with its signature attachment and the JWS to send with it;
