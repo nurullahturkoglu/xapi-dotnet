@@ -129,7 +129,7 @@ public readonly record struct Iri
                 authorityEnd++;
             }
 
-            if (checkAuthority && !hostOnly && !IsAuthority(value.Substring(start + 2, authorityEnd - start - 2)))
+            if (checkAuthority && !hostOnly && !IsHostAndPort(value.Substring(start + 2, authorityEnd - start - 2)))
             {
                 return false;
             }
@@ -195,7 +195,7 @@ public readonly record struct Iri
     /// Checks the structure of <c>[userinfo@]host[:port]</c>. The characters are checked by <see cref="IsValid"/>.
     /// The host may be empty and the port has no upper limit, as in the RFC 3987 grammar.
     /// </summary>
-    private static bool IsAuthority(string authority)
+    private static bool IsHostAndPort(string authority)
     {
         var at = authority.IndexOf('@');
         if (at >= 0 && authority.IndexOfAny(['[', ']'], 0, at) >= 0)
