@@ -10,6 +10,10 @@ public class XapiTimestampTests
     [InlineData("2008-09-15T10:23:00-05:30", "2008-09-15T15:53:00.0000000Z")]
     [InlineData("2008-09-15T15:53:00.123456789Z", "2008-09-15T15:53:00.1234567Z")]
     [InlineData("2016-12-31T23:59:60Z", "2017-01-01T00:00:00.0000000Z")]
+    [InlineData("2016-12-31T23:59:60.25Z", "2017-01-01T00:00:00.2500000Z")]
+    [InlineData("1990-12-31T15:59:60-08:00", "1991-01-01T00:00:00.0000000Z")]
+    [InlineData("2017-01-01T05:29:60+05:30", "2017-01-01T00:00:00.0000000Z")]
+    [InlineData("2031-03-31T23:59:60Z", "2031-04-01T00:00:00.0000000Z")]
     [InlineData("2024-02-29T00:00:00Z", "2024-02-29T00:00:00.0000000Z")]
     public void Parses_rfc3339_and_converts_to_utc(string text, string expectedUtc)
     {
@@ -35,6 +39,10 @@ public class XapiTimestampTests
     [InlineData("2008-09-15T24:00:00Z")]
     [InlineData("2008-09-15T15:53:00+24:00")]
     [InlineData("2008-09-15T15:53:00Z ")]
+    [InlineData("2026-10-01T12:01:60Z")]
+    [InlineData("2016-12-30T23:59:60Z")]
+    [InlineData("2016-12-31T23:59:60+01:00")]
+    [InlineData("2016-12-31T23:59:61Z")]
     public void Rejects_invalid_timestamps(string text)
     {
         Assert.False(XapiTimestamp.TryParse(text, XapiVersion.V2_0_0, out _));
