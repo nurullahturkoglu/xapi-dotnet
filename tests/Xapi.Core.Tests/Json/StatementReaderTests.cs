@@ -404,18 +404,44 @@ public class StatementReaderTests
             Parse(Json).Errors.Select(e => $"{e.Path} {e.Code}"));
     }
 
-    [Fact]
-    public void Lenient_mode_still_reads_iris_with_a_malformed_authority()
+    [Theory]
+    [InlineData("{\"actor\":{\"mbox\":\"\\uD800\"}}", "$.actor.mbox")]
+    [InlineData("{\"actor\":{\"name\":\"a\\uDC00\\uD800\"}}", "$.actor.name")]
+    [InlineData("{\"actor\":{\"objectType\":\"Agen\\uD800\"}}", "$.actor.objectType")]
+    [InlineData("{\"object\":{\"objectType\":\"Activit\\uD800x\"}}", "$.object.objectType")]
+    [InlineData("{\"actor\":{\"objectTyp\\uD800\":\"Agent\"}}", "$.actor['objectTyp\\\\uD800']")]
+    [InlineData("{\"acto\\uD800\":1}", "$['acto\\\\uD800']")]
+    [InlineData("{\"verb\":{\"display\":{\"e\\uD800\":\"x\"}}}", "$.verb.display['e\\\\uD800']")]
+    [InlineData("{\"result\":{\"extensions\":{\"http://example.com/\\uD800\":1}}}", "$.result.extensions['http://example.com/\\\\uD800']")]
+    [InlineData("{\"result\":{\"extensions\":{\"http://example.com/x\":[1,\"\\uD83D\"]}}}", "$.result.extensions['http://example.com/x'][1]")]
+    [InlineData("{\"result\":{\"extensions\":{\"http://example.com/x\":{\"a\\uDE00\":1}}}}", "$.result.extensions['http://example.com/x']['a\\\\uDE00']")]
+    public void Unpaired_surrogates_are_reported_where_they_are(string json, string path)
     {
-        var json = Minimal(s =>
+        foreach (var mode in new[] { XapiReadMode.Strict, XapiReadMode.Lenient })
         {
-            s["object"]!["id"] = "https://example.org:abc/path";
-            s["result"] = new JsonObject { ["extensions"] = new JsonObject { ["https://[oops/path"] = 1 } };
-        });
-        Assert.Equal(2, Parse(json).Errors.Count(e => e.Code == XapiErrorCodes.Iri));
-        var statement = Parse(json, mode: XapiReadMode.Lenient).GetValueOrThrow();
-        Assert.Equal("https://example.org:abc/path", Assert.IsType<Activity>(statement.Object).Id.Value);
-        Assert.Contains("https://[oops/path", XapiJson.SerializeStatement(statement, XapiVersion.V2_0_0), StringComparison.Ordinal);
+            AssertHasError(Parse(json, mode: mode), XapiErrorCodes.JsonSyntax, path);
+        }
+    }
+
+    [Fact]
+    public void Surrogate_pairs_and_escaped_backslashes_are_read()
+    {
+        var json = MinimalStatement.TrimEnd().TrimEnd('}') + ", \"result\": {\"response\": \"\\uD83D\\uDE00 \\\\uD800\", \"extensions\": {\"http://example.com/x\": \"\\ud83d\\ude00\"}}}";
+        var statement = ParseValid(json);
+        Assert.Equal("\U0001F600 \\uD800", statement.Result!.Response);
+        Assert.Contains("http://example.com/x", XapiJson.SerializeStatement(statement, XapiVersion.V2_0_0), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(XapiReadMode.Strict)]
+    [InlineData(XapiReadMode.Lenient)]
+    public void Input_that_is_not_utf8_is_a_syntax_error(XapiReadMode mode)
+    {
+        var bytes = Encoding.UTF8.GetBytes(Minimal(s => s["actor"]!["name"] = "#").ToJsonString());
+        bytes[Array.IndexOf(bytes, (byte)'#')] = 0xFF;
+        AssertSingleError(XapiJson.ParseStatement(bytes, XapiVersion.V2_0_0, mode), XapiErrorCodes.JsonSyntax, "$");
+        using var document = JsonDocument.Parse(bytes);
+        AssertSingleError(XapiJson.ParseStatement(document.RootElement, XapiVersion.V2_0_0, mode), XapiErrorCodes.JsonSyntax, "$");
     }
 
     [Fact]
@@ -439,5 +465,19 @@ public class StatementReaderTests
         var errors = XapiJson.ParseStatements(batch, XapiVersion.V2_0_0).Errors;
         Assert.Equal(5000, errors.Count);
         Assert.Equal("$[4999].verb", errors[^1].Path);
+    }
+
+    [Fact]
+    public void Lenient_mode_still_reads_iris_with_a_malformed_authority()
+    {
+        var json = Minimal(s =>
+        {
+            s["object"]!["id"] = "https://example.org:abc/path";
+            s["result"] = new JsonObject { ["extensions"] = new JsonObject { ["https://[oops/path"] = 1 } };
+        });
+        Assert.Equal(2, Parse(json).Errors.Count(e => e.Code == XapiErrorCodes.Iri));
+        var statement = Parse(json, mode: XapiReadMode.Lenient).GetValueOrThrow();
+        Assert.Equal("https://example.org:abc/path", Assert.IsType<Activity>(statement.Object).Id.Value);
+        Assert.Contains("https://[oops/path", XapiJson.SerializeStatement(statement, XapiVersion.V2_0_0), StringComparison.Ordinal);
     }
 }

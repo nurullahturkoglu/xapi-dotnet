@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -53,7 +54,7 @@ public static class XapiJson
     /// <param name="mode">How strictly to read.</param>
     /// <returns>The Statement, or every error found.</returns>
     public static XapiParseResult<Statement> ParseStatement(JsonElement json, XapiVersion version, XapiReadMode mode = XapiReadMode.Strict) =>
-        Finish(new JsonModelReader(version, mode), json, (reader, root) => ReadStatement(reader, root, mode));
+        Finish(json, version, mode, (reader, root) => ReadStatement(reader, root, mode));
 
     /// <summary>Reads a Statement batch: a JSON array of Statements, or a single Statement object.</summary>
     /// <remarks>In strict mode the batch is validated with <see cref="StatementValidator.ValidateBatch"/>, which also rejects duplicate ids.</remarks>
@@ -78,7 +79,7 @@ public static class XapiJson
     /// <param name="mode">How strictly to read.</param>
     /// <returns>The Statements, or every error found.</returns>
     public static XapiParseResult<XapiList<Statement>> ParseStatements(JsonElement json, XapiVersion version, XapiReadMode mode = XapiReadMode.Strict) =>
-        Finish(new JsonModelReader(version, mode), json, (reader, root) => ReadStatements(reader, root, mode));
+        Finish(json, version, mode, (reader, root) => ReadStatements(reader, root, mode));
 
     /// <summary>Reads an Agent or Group, for example the <c>agent</c> query parameter.</summary>
     /// <param name="utf8Json">UTF-8 JSON text.</param>
@@ -348,13 +349,20 @@ public static class XapiJson
 
         using (document)
         {
-            return Finish(new JsonModelReader(version, mode), document.RootElement, read);
+            return Finish(document.RootElement, version, mode, read);
         }
     }
 
-    private static XapiParseResult<T> Finish<T>(JsonModelReader reader, JsonElement root, ReadRoot<T> read)
+    private static XapiParseResult<T> Finish<T>(JsonElement root, XapiVersion version, XapiReadMode mode, ReadRoot<T> read)
         where T : class
     {
+        var text = root.ValueKind == JsonValueKind.Undefined ? default : JsonMarshal.GetRawUtf8Value(root);
+        if (!JsonText.IsUtf8(text))
+        {
+            return new XapiParseResult<T>([new XapiError(XapiErrorCodes.JsonSyntax, JsonPath.Root, "The JSON is not valid UTF-8.")]);
+        }
+
+        var reader = new JsonModelReader(version, mode, JsonText.HasUnpairedSurrogate(text));
         var value = read(reader, root);
         return value is not null && reader.Errors.Count == 0
             ? new XapiParseResult<T>(value)

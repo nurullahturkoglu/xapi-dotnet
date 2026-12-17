@@ -51,16 +51,22 @@ internal sealed class JsonModelReader
 
     private readonly XapiVersion _version;
     private readonly bool _strict;
+    private readonly bool _hasUnpairedSurrogate;
 
     // The value slots of the objects being read, one set per path depth. Reading is depth first, so the objects
     // still in use are ancestors of the one being read and sit at smaller depths.
     private ValueSlots?[] _slots = new ValueSlots?[8];
     private long _objects;
 
-    public JsonModelReader(XapiVersion version, XapiReadMode mode)
+    /// <summary>Creates a reader.</summary>
+    /// <param name="version">The xAPI version whose rules apply.</param>
+    /// <param name="mode">How strictly to read.</param>
+    /// <param name="hasUnpairedSurrogate">Whether the JSON has one anywhere, so that names and strings must be checked before they are decoded.</param>
+    public JsonModelReader(XapiVersion version, XapiReadMode mode, bool hasUnpairedSurrogate)
     {
         _version = version;
         _strict = mode == XapiReadMode.Strict;
+        _hasUnpairedSurrogate = hasUnpairedSurrogate;
     }
 
     private enum ActorRole
@@ -718,7 +724,11 @@ internal sealed class JsonModelReader
         var seen = new SeenNames(StringComparer.OrdinalIgnoreCase);
         foreach (var property in element.EnumerateObject())
         {
-            var name = property.Name;
+            if (ReadName(property, path) is not { } name)
+            {
+                continue;
+            }
+
             var itemPath = path.Property(name);
             if (property.Value.ValueKind == JsonValueKind.Null)
             {
@@ -769,7 +779,11 @@ internal sealed class JsonModelReader
         var seen = new SeenNames(StringComparer.Ordinal);
         foreach (var property in element.EnumerateObject())
         {
-            var name = property.Name;
+            if (ReadName(property, path) is not { } name)
+            {
+                continue;
+            }
+
             var itemPath = path.Property(name);
             if (!seen.Add(name))
             {
@@ -788,9 +802,9 @@ internal sealed class JsonModelReader
                 continue;
             }
 
-            if (_strict)
+            if (_strict || _hasUnpairedSurrogate)
             {
-                CheckDuplicateKeys(property.Value, itemPath);
+                CheckExtensionValue(property.Value, itemPath);
             }
 
             entries.Add(new KeyValuePair<Iri, JsonElement>(key, property.Value));
@@ -799,7 +813,7 @@ internal sealed class JsonModelReader
         return Errors.Count > start ? null : new Extensions(entries);
     }
 
-    private void CheckDuplicateKeys(JsonElement element, JsonPathRef path)
+    private void CheckExtensionValue(JsonElement element, JsonPathRef path)
     {
         switch (element.ValueKind)
         {
@@ -807,14 +821,18 @@ internal sealed class JsonModelReader
                 var seen = new SeenNames(StringComparer.Ordinal);
                 foreach (var property in element.EnumerateObject())
                 {
-                    var name = property.Name;
+                    if (ReadName(property, path) is not { } name)
+                    {
+                        continue;
+                    }
+
                     var itemPath = path.Property(name);
-                    if (!seen.Add(name))
+                    if (!seen.Add(name) && _strict)
                     {
                         AddError(XapiErrorCodes.PropertyDuplicate, itemPath, $"The property \"{name}\" appears more than once.");
                     }
 
-                    CheckDuplicateKeys(property.Value, itemPath);
+                    CheckExtensionValue(property.Value, itemPath);
                 }
 
                 break;
@@ -822,9 +840,12 @@ internal sealed class JsonModelReader
                 var index = 0;
                 foreach (var item in element.EnumerateArray())
                 {
-                    CheckDuplicateKeys(item, path.Index(index++));
+                    CheckExtensionValue(item, path.Index(index++));
                 }
 
+                break;
+            case JsonValueKind.String when !CanDecode(element):
+                UndecodableError(path);
                 break;
         }
     }
@@ -915,8 +936,31 @@ internal sealed class JsonModelReader
             return null;
         }
 
+        if (!CanDecode(element))
+        {
+            UndecodableError(path);
+            return null;
+        }
+
         return element.GetString();
     }
+
+    private string? ReadName(JsonProperty property, JsonPathRef parent)
+    {
+        if (CanDecodeName(property))
+        {
+            return property.Name;
+        }
+
+        UndecodableError(parent.Property(Encoding.UTF8.GetString(JsonMarshal.GetRawUtf8PropertyName(property).ToArray())));
+        return null;
+    }
+
+    private bool CanDecode(JsonElement text) =>
+        !_hasUnpairedSurrogate || !JsonText.HasUnpairedSurrogate(JsonMarshal.GetRawUtf8Value(text));
+
+    private bool CanDecodeName(JsonProperty property) =>
+        !_hasUnpairedSurrogate || !JsonText.HasUnpairedSurrogate(JsonMarshal.GetRawUtf8PropertyName(property));
 
     private bool? ReadBoolean(JsonElement element, JsonPathRef path)
     {
@@ -1027,7 +1071,7 @@ internal sealed class JsonModelReader
 
     private void ExpectObjectType(JsonElement element, JsonPathRef path, string expected)
     {
-        if (element.ValueKind == JsonValueKind.String && element.ValueEquals(expected))
+        if (element.ValueKind == JsonValueKind.String && CanDecode(element) && element.ValueEquals(expected))
         {
             return;
         }
@@ -1038,14 +1082,14 @@ internal sealed class JsonModelReader
         }
     }
 
-    private static string? PeekObjectType(JsonElement element)
+    private string? PeekObjectType(JsonElement element)
     {
         foreach (var property in element.EnumerateObject())
         {
-            if (property.NameEquals("objectType"u8))
+            if (CanDecodeName(property) && property.NameEquals("objectType"u8))
             {
                 var value = property.Value;
-                if (value.ValueKind != JsonValueKind.String)
+                if (value.ValueKind != JsonValueKind.String || !CanDecode(value))
                 {
                     return null;
                 }
@@ -1083,6 +1127,11 @@ internal sealed class JsonModelReader
         HashSet<string>? otherNames = null;
         foreach (var property in element.EnumerateObject())
         {
+            if (_hasUnpairedSurrogate && ReadName(property, path) is null)
+            {
+                continue;
+            }
+
             var index = properties.IndexOf(property);
             if (index < 0)
             {
@@ -1159,6 +1208,9 @@ internal sealed class JsonModelReader
 
     private void TypeError(JsonPathRef path, string expected) =>
         AddError(XapiErrorCodes.JsonType, path, $"Expected {expected}.");
+
+    private void UndecodableError(JsonPathRef path) =>
+        AddError(XapiErrorCodes.JsonSyntax, path, "The text has an escape for half of a surrogate pair without the other half.");
 
     private void AddError(string code, JsonPathRef path, string message) => Errors.Add(code, path, message);
 
