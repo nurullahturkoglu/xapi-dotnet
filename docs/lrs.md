@@ -211,6 +211,13 @@ the configuration stops working on the other instances within a minute of the re
 | `all/read` | `AllRead` | Reading everything. |
 | `all` | `All` | Everything. |
 
+`statements/write` includes voiding. A voiding statement voids its target whoever stored it, so a credential with
+that scope can take any statement whose id it knows out of query results, even without a scope to read it. The
+statement is not deleted, and `voidedStatementId` still returns it to a credential that may read it. Voiding cannot
+be undone, because xAPI does not allow a voiding statement to be voided. Give `statements/write` only to
+clients you trust with that, and look for voiding statements with the verb filter
+`http://adlnet.gov/expapi/verbs/voided`; their `authority` says which credential sent them.
+
 The LRS sets the `authority` of every statement it stores. For a Basic credential it is an Agent with an
 account on `AuthorityHomePage` named after the key, unless the credential was added in code with an authority
 (`Credentials.Add(key, secret, authority, scopes)`).
@@ -244,8 +251,17 @@ order. A principal without any of them gets 403.
 ### How this fits with the app's own authentication
 
 The LRS authenticates inside its endpoints, with its own scheme (`XapiBasic`, or the one in
-`AuthenticationScheme`). It does not change the app's default scheme and does not need
-`UseAuthentication()`. If the app sets an authorization fallback policy, that policy also applies to the LRS
+`AuthenticationScheme`), and does not need `UseAuthentication()`.
+
+`AddXapiLrs` registers the `XapiBasic` scheme, also when `AuthenticationScheme` is set. It does not change a default
+scheme that the app has set, but it does affect an app that relies on the implicit one: ASP.NET Core uses the only
+registered scheme as the default, and stops doing so once there are two. An app with `AddAuthentication().AddCookie()`
+would then no longer sign users in from their cookie, and `RequireAuthorization()` would fail because there is no
+default challenge scheme. Name the default, as in `AddAuthentication("Cookies").AddCookie()`. In an app without any
+scheme of its own, `XapiBasic` becomes the implicit default, so `RequireAuthorization()` on the app's endpoints
+accepts LRS credentials.
+
+If the app sets an authorization fallback policy, that policy also applies to the LRS
 endpoints, which have no authorization metadata of their own; add `.AllowAnonymous()` to the group returned by
 `MapXapiLrs` so that only the LRS's own checks apply.
 
