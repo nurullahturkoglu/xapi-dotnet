@@ -66,6 +66,7 @@ var unexpected = failed.Where(l => !allowlist.Contains(l.Path)).ToList();
 var allowedCount = failed.Count - unexpected.Count;
 var stale = allowlist.Except(failed.Select(l => l.Path)).Order(StringComparer.Ordinal).ToList();
 var neverRan = run.Total - run.Passed - run.Failed;
+var passedCount = run.Leaves.Count(l => l.Status == "passed");
 
 var problems = new List<string>();
 if (opt.Xapi is not null && opt.Xapi != run.Version)
@@ -75,6 +76,10 @@ if (opt.Xapi is not null && opt.Xapi != run.Version)
 if (run.State != "finished")
 {
     problems.Add($"run state is '{run.State}', not 'finished'");
+}
+if (passedCount != run.Passed || failed.Count != run.Failed)
+{
+    problems.Add($"summary reports {run.Passed} passed and {run.Failed} failed, but the test details show {passedCount} and {failed.Count}");
 }
 if (run.Total < limits.Floor)
 {
@@ -281,6 +286,11 @@ internal sealed record RunLog(string State, string Version, int Total, int Passe
                 Text(node, "status") ?? "",
                 Text(node, "error")));
             return;
+        }
+        if (Text(node, "error") is { } hookError)
+        {
+            // The suite records a hook failure on the enclosing suite, whose tests may all have passed
+            leaves.Add(new Leaf(string.Join(" > ", here), string.Join(" > ", path), title, "failed", hookError));
         }
         foreach (var child in tests.EnumerateArray())
         {

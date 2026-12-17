@@ -1,6 +1,6 @@
 # Conformance testing
 
-This directory runs the [ADL LRS Conformance Test Suite](https://github.com/adlnet/lrs-conformance-test-suite) (CTS) against an LRS and decides from the suite's JSON log whether the run passed. `.github/workflows/conformance.yml` runs it on every push to `main` and every pull request, and `run-local.sh` runs the same steps on your machine.
+This directory runs the [ADL LRS Conformance Test Suite](https://github.com/adlnet/lrs-conformance-test-suite) (CTS) against an LRS and decides from the suite's JSON log whether the run passed. `.github/workflows/conformance.yml` runs it on every push to `main`, every pull request and, called by `release.yml`, every release tag, and `run-local.sh` runs the same steps on your machine.
 
 Until our own LRS exists (milestone M4), the target is [lrsql](https://github.com/yetanalytics/lrsql), a conformant reference LRS. It passes all 1435 tests of the xAPI 2.0.0 battery and all 1365 of the 1.0.3 battery, so these runs check the pipeline itself. From M4 on the same job also runs against `samples/LrsHost`.
 
@@ -9,6 +9,7 @@ Until our own LRS exists (milestone M4), the target is [lrsql](https://github.co
 | `cts.env` | Pinned inputs: CTS repository and commit, Node major, lrsql and PostgreSQL images (tag plus digest) |
 | `package.json`, `package-lock.json` | The suite's `package.json` at the pinned commit and a lockfile we generated for it, since upstream has none. Both are copied into the suite checkout before `npm ci` |
 | `CtsGate.cs` | .NET file-based app that reads the run log, applies the gate and writes JUnit XML and a Markdown summary |
+| `test-gate.sh` | Checks the gate itself with small good and bad run logs; CI runs it before the gate |
 | `floor.json` | Expected test count, minimum passed count and strictness per target, database and battery |
 | `known-failures-<version>.txt` | Allowlist of known suite defects, empty by default |
 | `patches/` | Optional `git apply` patches for the suite, applied in name order |
@@ -43,6 +44,7 @@ dotnet run eng/conformance/CtsGate.cs -- <log.json> --floor-file eng/conformance
 It fails (exit code 1) when any of these holds:
 
 - the log reports a battery other than `--xapi`, or a `state` other than `finished`;
+- the summary's passed and failed counts differ from the outcomes in the test tree. A failed hook counts as a failure of its suite, even when every test in the suite passed;
 - the total test count is below `total` from `floor.json` (or `--floor`);
 - more tests never ran (`total - passed - failed`) than `maxNeverRan` from `floor.json` (default 0). A failing root hook such as a wrong password or a rejected version header looks like 1 failure and 1434 tests that never ran. A failing `before` hook inside one suite skips only that suite's tests, which is expected while the resource it needs is not implemented yet;
 - fewer than `minPassed` tests passed (or `--min-passed`);

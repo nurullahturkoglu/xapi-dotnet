@@ -54,7 +54,6 @@ An app that already issues tokens can let the LRS authenticate with that scheme 
 With `Microsoft.AspNetCore.Authentication.JwtBearer` added to the project:
 
 ```csharp
-using System.Security.Claims;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 
 // ...
@@ -74,10 +73,8 @@ builder.Services
         options.AuthenticationScheme = JwtBearerDefaults.AuthenticationScheme;
         // Space-separated xAPI scope names, such as "statements/write state"
         options.ScopeClaimType = "scope";
-        // Optional: by default the authority is an account on AuthorityHomePage named after the user's id
-        options.AuthorityFactory = user => Agent.FromAccount(
-            new Iri("https://login.example.com/"),
-            user.FindFirstValue("sub")!);
+        // The authority is an account on this home page, named after the token's subject
+        options.AuthorityHomePage = new Uri("https://login.example.com/");
     })
     .UseSqlite(builder.Configuration.GetConnectionString("Lrs") ?? "Data Source=lrs.db");
 ```
