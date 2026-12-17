@@ -282,17 +282,23 @@ public readonly struct XapiDuration : IEquatable<XapiDuration>
     /// <inheritdoc/>
     public override int GetHashCode()
     {
-        var values = Parts.Values;
+        // Hashes whole numbers only: on .NET Framework equal decimals of different scale can hash differently
         var hash = 0;
-        for (var i = 0; i < 6; i++)
+        foreach (var value in Parts.Values)
         {
-            hash = Hash.Combine(hash, decimal.Truncate(values[i] * 1000m).GetHashCode());
+            var whole = decimal.Truncate(value);
+            hash = Hash.Combine(Hash.Combine(hash, whole.GetHashCode()), (int)((value - whole) * 100m));
         }
 
-        return Hash.Combine(hash, (TruncateToHundredths(values[6]) * 100m).GetHashCode());
+        return hash;
     }
 
-    private static decimal TruncateToHundredths(decimal seconds) => decimal.Truncate(seconds * 100m) / 100m;
+    // Scales only the fraction, because seconds * 100 can overflow
+    private static decimal TruncateToHundredths(decimal seconds)
+    {
+        var whole = decimal.Truncate(seconds);
+        return whole + (decimal.Truncate((seconds - whole) * 100m) / 100m);
+    }
 
     private static int SlotOf(char designator, bool inTime) =>
         (designator, inTime) switch
