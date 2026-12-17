@@ -126,7 +126,7 @@ repository with the Package Manager (**Add package from git URL**), or in `Packa
 ```json
 {
   "dependencies": {
-    "io.github.nurullahturkoglu.xapi.unity": "https://github.com/nurullahturkoglu/xapi-dotnet.git?path=/src/Xapi.Unity#v0.3.1"
+    "io.github.nurullahturkoglu.xapi.unity": "https://github.com/nurullahturkoglu/xapi-dotnet.git?path=/src/Xapi.Unity#v0.4.0"
   }
 }
 ```
