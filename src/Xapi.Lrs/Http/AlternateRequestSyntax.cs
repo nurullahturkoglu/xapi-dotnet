@@ -2,11 +2,13 @@ using System.Text;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.Routing.Patterns;
 using Microsoft.AspNetCore.Routing.Template;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Options;
 using Microsoft.Net.Http.Headers;
+using Xapi.Lrs.Statements;
 
 namespace Xapi.Lrs.Http;
 
@@ -38,11 +40,21 @@ internal sealed class XapiLrsPaths
         }
     }
 
-    public bool Contains(PathString path)
+    // The path under the prefix, such as "statements", or null for a path outside the LRS
+    public string? ResourceOf(PathString path)
     {
         lock (_gate)
         {
-            return _matchers.Any(m => m.TryMatch(path, []));
+            foreach (var matcher in _matchers)
+            {
+                var values = new RouteValueDictionary();
+                if (matcher.TryMatch(path, values))
+                {
+                    return (values["xapiResource"] as string ?? "").Trim('/');
+                }
+            }
+
+            return null;
         }
     }
 }
@@ -58,7 +70,7 @@ internal sealed class AlternateRequestSyntaxStartupFilter : IStartupFilter
     };
 }
 
-internal sealed class AlternateRequestSyntaxMiddleware(RequestDelegate next, XapiLrsPaths paths, IOptions<XapiLrsOptions> options)
+internal sealed class AlternateRequestSyntaxMiddleware(RequestDelegate next, XapiLrsPaths paths, StatementWriteTracker writes, IOptions<XapiLrsOptions> options)
 {
     // Form fields the LRS treats as headers (Communication 1.3.s3.b6, b7)
     private static readonly string[] HeaderFields =
@@ -80,7 +92,7 @@ internal sealed class AlternateRequestSyntaxMiddleware(RequestDelegate next, Xap
             methods.Count == 1 &&
             Method(methods[0]) is { } method &&
             IsFormOrEmpty(request) &&
-            paths.Contains(request.Path))
+            paths.ResourceOf(request.Path) is { } resource)
         {
             // The form is read before authentication, since the credentials can be one of its fields, so it has a
             // limit of its own instead of the server's (about 28.6 MiB in Kestrel)
@@ -88,7 +100,7 @@ internal sealed class AlternateRequestSyntaxMiddleware(RequestDelegate next, Xap
             var body = await ReadBodyAsync(http, limit).ConfigureAwait(false);
             if (body is null)
             {
-                await TooLargeAsync(http, limit).ConfigureAwait(false);
+                await TooLargeAsync(http, resource, limit).ConfigureAwait(false);
                 return;
             }
 
@@ -135,10 +147,15 @@ internal sealed class AlternateRequestSyntaxMiddleware(RequestDelegate next, Xap
 
     // Answered here, before routing: the headers that XapiRequestFilter puts on every xAPI response are set here.
     // The syntax only exists in xAPI 1.0.3.
-    private static Task TooLargeAsync(HttpContext http, long limit)
+    private Task TooLargeAsync(HttpContext http, string resource, long limit)
     {
         http.Response.Headers[XapiHeaders.Version] = XapiVersion.V1_0_3.HeaderValue;
         http.Response.Headers.XContentTypeOptions = "nosniff";
+        if (string.Equals(resource, "statements", StringComparison.OrdinalIgnoreCase))
+        {
+            http.Response.Headers[XapiHeaders.ConsistentThrough] = XapiTimestamp.Format(writes.ConsistentThrough());
+        }
+
         return XapiResults.Problem(StatusCodes.Status413PayloadTooLarge, $"An Alternate Request Syntax request may have at most {limit} bytes of form data.")
             .ExecuteAsync(http);
     }

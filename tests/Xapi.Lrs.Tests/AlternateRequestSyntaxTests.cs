@@ -169,6 +169,13 @@ public class AlternateRequestSyntaxTests(LrsHosts hosts)
         {
             Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
             Assert.Equal("1.0.3", Header(response, "X-Experience-API-Version"));
+            Assert.NotNull(Header(response, "X-Experience-API-Consistent-Through"));
+        }
+
+        using (var response = await app.Anonymous(version: null).PostAsync("/xapi/activities/state?method=PUT", Form(fields), TestContext.Current.CancellationToken))
+        {
+            Assert.Equal(HttpStatusCode.RequestEntityTooLarge, response.StatusCode);
+            Assert.Null(Header(response, "X-Experience-API-Consistent-Through"));
         }
 
         // The size is checked before the credentials in the form are
