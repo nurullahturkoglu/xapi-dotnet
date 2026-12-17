@@ -11,7 +11,8 @@ public enum XapiReadMode
 
     /// <summary>
     /// For reading LRS responses: ignores unknown properties, nulls and duplicate keys, accepts properties of any
-    /// supported version, and skips validation. Wrong JSON types and missing required properties still fail.
+    /// supported version and IRIs with a malformed host or port, and skips validation. Wrong JSON types and missing
+    /// required properties still fail.
     /// </summary>
     Lenient,
 }

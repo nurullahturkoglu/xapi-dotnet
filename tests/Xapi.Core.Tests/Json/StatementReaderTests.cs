@@ -403,4 +403,18 @@ public class StatementReaderTests
             ],
             Parse(Json).Errors.Select(e => $"{e.Path} {e.Code}"));
     }
+
+    [Fact]
+    public void Lenient_mode_still_reads_iris_with_a_malformed_authority()
+    {
+        var json = Minimal(s =>
+        {
+            s["object"]!["id"] = "https://example.org:abc/path";
+            s["result"] = new JsonObject { ["extensions"] = new JsonObject { ["https://[oops/path"] = 1 } };
+        });
+        Assert.Equal(2, Parse(json).Errors.Count(e => e.Code == XapiErrorCodes.Iri));
+        var statement = Parse(json, mode: XapiReadMode.Lenient).GetValueOrThrow();
+        Assert.Equal("https://example.org:abc/path", Assert.IsType<Activity>(statement.Object).Id.Value);
+        Assert.Contains("https://[oops/path", XapiJson.SerializeStatement(statement, XapiVersion.V2_0_0), StringComparison.Ordinal);
+    }
 }

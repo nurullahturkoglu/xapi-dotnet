@@ -781,7 +781,7 @@ internal sealed class JsonModelReader
                 continue;
             }
 
-            if (!Iri.TryParse(name, out var key))
+            if (!Iri.TryParse(name, checkAuthority: _strict, out var key))
             {
                 // 4.2.7: an extension key that is not an IRI is rejected; values are never judged.
                 AddError(XapiErrorCodes.Iri, itemPath, $"The extension key \"{name}\" is not an absolute IRI.");
@@ -967,7 +967,7 @@ internal sealed class JsonModelReader
             return null;
         }
 
-        if (Iri.TryParse(text, out var iri))
+        if (Iri.TryParse(text, checkAuthority: _strict, out var iri))
         {
             return iri;
         }
