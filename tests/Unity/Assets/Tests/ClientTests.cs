@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Text;
 using NUnit.Framework;
 using UnityEngine.TestTools;
 using Xapi.Client;
@@ -46,7 +47,7 @@ namespace Xapi.Unity.Tests
             Assert.That(page.Statements[0].Id, Is.EqualTo(id));
         });
 
-        // The LRS verifies the JWS, so this covers RSA signing and the multipart/mixed request.
+        // The LRS cannot check the RSA signature: without a certificate in the JWS it has no key
         [UnityTest]
         public IEnumerator Signed_statement_is_accepted() => TestLrs.Run(async () =>
         {
@@ -61,6 +62,10 @@ namespace Xapi.Unity.Tests
 
             using var key = RSA.Create(2048);
             var signed = StatementSigner.Sign(statement, key, await client.GetVersionAsync());
+            var jws = Encoding.ASCII.GetString(signed.Signature.Content.ToArray()).Split('.');
+            Assert.That(jws, Has.Length.EqualTo(3));
+            Assert.That(key.VerifyData(Encoding.ASCII.GetBytes(jws[0] + "." + jws[1]), Base64UrlDecode(jws[2]), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1), Is.True);
+
             var id = await client.SaveStatementAsync(signed.Statement, new[] { signed.Signature });
             var stored = await client.GetStatementAsync(id);
 
@@ -81,6 +86,9 @@ namespace Xapi.Unity.Tests
             var error = await AssertThrowsAsync<XapiHttpException>(() => client.GetStatementAsync(Guid.NewGuid()));
             Assert.That((int)error.StatusCode, Is.EqualTo(401));
         });
+
+        private static byte[] Base64UrlDecode(string value) =>
+            Convert.FromBase64String(value.Replace('-', '+').Replace('_', '/').PadRight((value.Length + 3) / 4 * 4, '='));
 
         private static async System.Threading.Tasks.Task<T> AssertThrowsAsync<T>(Func<System.Threading.Tasks.Task> action)
             where T : Exception
