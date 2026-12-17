@@ -9,6 +9,12 @@ listed under a "Breaking" heading.
 
 ## [Unreleased]
 
+### Security
+
+- `Xapi.Core`, `Xapi.Client` and `Xapi.Client.Outbox`: the `netstandard2.0` builds require System.Text.Json 10.0.16 (was 10.0.0), which fixes two denial of service vulnerabilities, CVE-2026-128145 and CVE-2026-136570. They also require Microsoft.Bcl.AsyncInterfaces 10.0.16, which that version depends on. On `net10.0` System.Text.Json comes with the runtime, so update the runtime to 10.0.16.
+- The `net10.0` builds require the 10.0.16 versions of the Microsoft.Extensions and Entity Framework Core packages they use.
+- The `xapi-lrs` image runs on the ASP.NET Core 10.0.16 runtime (was 10.0.14), which has the .NET security fixes of November and December 2026, and is built with SDK 10.0.405.
+
 ## [0.3.0] - 2026-10-30
 
 Adds `WebGLFileSystem.Persist()` to the Unity package, so an outbox queue in a WebGL player survives a page reload, and widens the Unity tests to WebGL in CI, Android and the iOS Simulator. The NuGet packages have no code changes. The LRS still passes both ADL conformance batteries in full on SQLite and PostgreSQL (xAPI 2.0.0: 1435 of 1435, 1.0.3: 1365 of 1365) and the 5,299 tests pass on Linux. Of the 12 Unity tests, 11 pass in the editor and in a Linux IL2CPP player, where the reload test is skipped; in WebGL 8 pass and the 4 that need `HttpClientHandler` are skipped, before and after the reload.
