@@ -16,10 +16,15 @@ namespace Xapi.Client.Outbox.Internal;
 /// </remarks>
 internal static class Journal
 {
+    // The reading limits follow from the writing one, so that every line Encode returns can be decoded
+    private const int MaxRecordDepth = 1000;
+    private const int MaxLineDepth = MaxRecordDepth + 1;
+
     private static readonly byte[] Prefix = Encoding.ASCII.GetBytes("{\"crc\":\"");
     private static readonly byte[] Middle = Encoding.ASCII.GetBytes("\",\"record\":");
     private static readonly byte[] Suffix = Encoding.ASCII.GetBytes("}\n");
 
+    /// <exception cref="InvalidOperationException">The record is nested deeper than <see cref="MaxRecordDepth"/>.</exception>
     public static byte[] Encode(JournalRecord record)
     {
         var body = EncodeBody(record);
@@ -41,7 +46,7 @@ internal static class Journal
     {
         try
         {
-            var reader = new Utf8JsonReader(line);
+            var reader = new Utf8JsonReader(line, new JsonReaderOptions { MaxDepth = MaxLineDepth });
             if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject
                 || !reader.Read() || !reader.ValueTextEquals("crc")
                 || !reader.Read() || reader.TokenType != JsonTokenType.String
@@ -66,7 +71,7 @@ internal static class Journal
                 return null;
             }
 
-            using var document = JsonDocument.Parse(body.ToArray());
+            using var document = JsonDocument.Parse(body.ToArray(), new JsonDocumentOptions { MaxDepth = MaxRecordDepth });
             return DecodeBody(document.RootElement);
         }
         catch (Exception exception) when (exception is JsonException or FormatException or InvalidOperationException or ArgumentException or KeyNotFoundException)
@@ -78,7 +83,7 @@ internal static class Journal
     private static byte[] EncodeBody(JournalRecord record)
     {
         using var stream = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(stream))
+        using (var writer = new Utf8JsonWriter(stream, new JsonWriterOptions { MaxDepth = MaxRecordDepth }))
         {
             writer.WriteStartObject();
             switch (record)
