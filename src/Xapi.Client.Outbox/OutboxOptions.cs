@@ -12,7 +12,8 @@ public sealed class OutboxOptions
     /// <summary>
     /// The largest number of Statements that may wait in the outbox, or <see langword="null"/> for no limit.
     /// Defaults to 100,000. When it is reached, <see cref="StatementOutbox.EnqueueAsync"/> throws
-    /// <see cref="OutboxFullException"/>; nothing already queued is dropped. Dead letters do not count.
+    /// <see cref="OutboxFullException"/>; nothing already queued is dropped. Dead letters do not count, but
+    /// requeueing one does.
     /// </summary>
     public int? MaxQueueSize { get; set; } = 100_000;
 

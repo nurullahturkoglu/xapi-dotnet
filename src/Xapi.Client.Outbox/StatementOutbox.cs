@@ -165,9 +165,9 @@ public sealed partial class StatementOutbox : IAsyncDisposable, IDisposable
         await _enqueueGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (_maxQueueSize is { } max && await _store.GetPendingCountAsync(cancellationToken).ConfigureAwait(false) >= max)
+            if (await GetFreeSlotsAsync(cancellationToken).ConfigureAwait(false) <= 0)
             {
-                throw new OutboxFullException($"The outbox already holds {max} Statements (OutboxOptions.MaxQueueSize). The Statement was not stored.");
+                throw new OutboxFullException($"The outbox already holds {_maxQueueSize} Statements (OutboxOptions.MaxQueueSize). The Statement was not stored.");
             }
 
             await _store.AddAsync(new OutboxEntry(prepared, now), cancellationToken).ConfigureAwait(false);
@@ -273,39 +273,34 @@ public sealed partial class StatementOutbox : IAsyncDisposable, IDisposable
     /// <param name="statementId">The Statement id.</param>
     /// <param name="cancellationToken">Cancels the operation.</param>
     /// <returns><see langword="false"/> when there is no dead letter with that id.</returns>
+    /// <exception cref="OutboxFullException">
+    /// <see cref="OutboxOptions.MaxQueueSize"/> Statements are already waiting. The dead letter stays.
+    /// </exception>
     public async ValueTask<bool> RequeueDeadLetterAsync(Guid statementId, CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
-        var requeued = await _store.RequeueAsync(statementId, cancellationToken).ConfigureAwait(false);
-        if (requeued)
+        if (await RequeueAsync([statementId], cancellationToken).ConfigureAwait(false) > 0)
         {
-            Wake();
+            return true;
         }
 
-        return requeued;
+        var deadLetters = await _store.GetDeadLettersAsync(cancellationToken).ConfigureAwait(false);
+        return deadLetters.Any(d => d.StatementId == statementId)
+            ? throw new OutboxFullException($"The outbox already holds {_maxQueueSize} Statements (OutboxOptions.MaxQueueSize). The dead letter was not requeued.")
+            : false;
     }
 
-    /// <summary>Moves every dead letter back to the end of the queue, oldest first, and wakes the background loop.</summary>
-    /// <param name="cancellationToken">Cancels the operation.</param>
+    /// <summary>
+    /// Moves the dead letters back to the end of the queue, oldest first, and wakes the background loop. Those that
+    /// do not fit in <see cref="OutboxOptions.MaxQueueSize"/> stay dead letters.
+    /// </summary>
+    /// <param name="cancellationToken">Cancels the operation. Dead letters requeued before that stay queued.</param>
     /// <returns>The number of dead letters requeued.</returns>
     public async ValueTask<int> RequeueAllDeadLettersAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
-        var count = 0;
-        foreach (var deadLetter in await _store.GetDeadLettersAsync(cancellationToken).ConfigureAwait(false))
-        {
-            if (await _store.RequeueAsync(deadLetter.StatementId, cancellationToken).ConfigureAwait(false))
-            {
-                count++;
-            }
-        }
-
-        if (count > 0)
-        {
-            Wake();
-        }
-
-        return count;
+        var deadLetters = await _store.GetDeadLettersAsync(cancellationToken).ConfigureAwait(false);
+        return await RequeueAsync([.. deadLetters.Select(d => d.StatementId)], cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Deletes a dead letter for good.</summary>
@@ -322,13 +317,7 @@ public sealed partial class StatementOutbox : IAsyncDisposable, IDisposable
     /// <returns>A task that completes when the loop has stopped.</returns>
     public async ValueTask DisposeAsync()
     {
-        if (_disposed.IsCancellationRequested)
-        {
-            return;
-        }
-
-        _disposed.Cancel();
-        _metrics.Remove(this);
+        Dispose();
         if (Volatile.Read(ref _loop) is { } loop)
         {
             await loop.ConfigureAwait(false);
@@ -372,6 +361,50 @@ public sealed partial class StatementOutbox : IAsyncDisposable, IDisposable
     }
 
     private static Func<XapiClient> ConstantFactory(XapiClient client) => () => client;
+
+    /// <summary>How many Statements may still be added. The caller holds <see cref="_enqueueGate"/>.</summary>
+    private async ValueTask<int> GetFreeSlotsAsync(CancellationToken cancellationToken) =>
+        _maxQueueSize is { } max ? max - await _store.GetPendingCountAsync(cancellationToken).ConfigureAwait(false) : int.MaxValue;
+
+    /// <summary>Requeues the dead letters that fit in the queue, in order, and returns how many did.</summary>
+    private async ValueTask<int> RequeueAsync(IReadOnlyList<Guid> statementIds, CancellationToken cancellationToken)
+    {
+        var requeued = 0;
+        await _enqueueGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var free = await GetFreeSlotsAsync(cancellationToken).ConfigureAwait(false);
+
+            // The store only drops a dead letter whose id is pending again, which takes no slot
+            var pending = new HashSet<Guid>();
+            if (free < statementIds.Count)
+            {
+                pending.UnionWith((await _store.GetPendingAsync(int.MaxValue, cancellationToken).ConfigureAwait(false)).Select(e => e.StatementId));
+            }
+
+            foreach (var id in statementIds)
+            {
+                var needsSlot = !pending.Contains(id);
+                if ((!needsSlot || free > 0) && await _store.RequeueAsync(id, cancellationToken).ConfigureAwait(false))
+                {
+                    requeued++;
+                    free -= needsSlot ? 1 : 0;
+                }
+            }
+        }
+        finally
+        {
+            _enqueueGate.Release();
+
+            // Also after a failure part way through: the loop has to learn about what was requeued before it
+            if (requeued > 0)
+            {
+                Wake();
+            }
+        }
+
+        return requeued;
+    }
 
     private Statement Prepare(Statement statement, DateTimeOffset now)
     {
