@@ -312,6 +312,7 @@ namespace Xapi
         public const string ContextRevision = "context.revision.object";
         public const string ContextVersion = "context.version";
         public const string Duration = "format.duration";
+        public const string ErrorsTruncated = "errors.truncated";
         public const string GroupMemberMissing = "group.member.missing";
         public const string GroupMemberNotAgent = "group.member.not-agent";
         public const string IfiMissing = "actor.ifi.missing";

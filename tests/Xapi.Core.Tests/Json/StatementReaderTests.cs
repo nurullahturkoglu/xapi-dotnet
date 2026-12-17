@@ -417,4 +417,27 @@ public class StatementReaderTests
         Assert.Equal("https://example.org:abc/path", Assert.IsType<Activity>(statement.Object).Id.Value);
         Assert.Contains("https://[oops/path", XapiJson.SerializeStatement(statement, XapiVersion.V2_0_0), StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void The_text_of_all_errors_together_is_limited()
+    {
+        var key = "http://example.com/" + new string('x', 8192);
+        var value = "{" + string.Join(",", Enumerable.Repeat("\"a\":1", 4096)) + "}";
+        var json = MinimalStatement.TrimEnd().TrimEnd('}') + ", \"result\": {\"extensions\": {\"" + key + "\": " + value + "}}}";
+        var errors = Parse(json).Errors;
+        Assert.True(errors.Sum(e => e.Path.Length + e.Message.Length) < 1_100_000);
+        Assert.Equal(XapiErrorCodes.PropertyDuplicate, errors[0].Code);
+        Assert.Equal((XapiErrorCodes.ErrorsTruncated, "$"), (errors[^1].Code, errors[^1].Path));
+        Assert.Single(errors, e => e.Code == XapiErrorCodes.ErrorsTruncated);
+    }
+
+    [Fact]
+    public void A_large_batch_still_reports_every_error()
+    {
+        var item = Minimal(s => s.Remove("verb")).ToJsonString();
+        var batch = "[" + string.Join(",", Enumerable.Repeat(item, 5000)) + "]";
+        var errors = XapiJson.ParseStatements(batch, XapiVersion.V2_0_0).Errors;
+        Assert.Equal(5000, errors.Count);
+        Assert.Equal("$[4999].verb", errors[^1].Path);
+    }
 }

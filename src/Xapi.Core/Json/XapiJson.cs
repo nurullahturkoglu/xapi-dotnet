@@ -15,7 +15,8 @@ namespace Xapi.Json;
 /// Reading collects every error with a JSON path instead of stopping at the first. In
 /// <see cref="XapiReadMode.Strict"/> mode the result is also validated with <see cref="StatementValidator"/>;
 /// validation runs only when the JSON could be turned into a model, so a document with structural errors
-/// reports those first.
+/// reports those first. Only for input with an extreme amount of errors is the list cut short, with
+/// <see cref="XapiErrorCodes.ErrorsTruncated"/> as the last error.
 /// </para>
 /// <para>
 /// Writing emits only properties the standard defines, timestamps in UTC with fixed fraction digits, and
@@ -300,7 +301,7 @@ public static class XapiJson
         }
         else
         {
-            reader.Errors.Add(new XapiError(XapiErrorCodes.JsonType, JsonPath.Root, "Expected a Statement object or an array of Statements."));
+            reader.Errors.Add(XapiErrorCodes.JsonType, reader.Root, "Expected a Statement object or an array of Statements.");
             return null;
         }
 
@@ -357,7 +358,7 @@ public static class XapiJson
         var value = read(reader, root);
         return value is not null && reader.Errors.Count == 0
             ? new XapiParseResult<T>(value)
-            : new XapiParseResult<T>(reader.Errors.Count > 0 ? reader.Errors : [new XapiError(XapiErrorCodes.JsonType, JsonPath.Root, "The JSON could not be read.")]);
+            : new XapiParseResult<T>(reader.Errors.Count > 0 ? reader.Errors.Items : [new XapiError(XapiErrorCodes.JsonType, JsonPath.Root, "The JSON could not be read.")]);
     }
 
     private static byte[] Utf8(string json) => Encoding.UTF8.GetBytes(Guard.NotNull(json));

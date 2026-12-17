@@ -14,7 +14,10 @@ namespace Xapi.Validation;
 /// <c>mbox_sha1sum</c>, <c>sha2</c>, <c>contentType</c>, <c>context.language</c>, <c>version</c>) and rules
 /// that involve more than one property.
 /// </para>
-/// <para>Error paths are JSON paths of the equivalent JSON document.</para>
+/// <para>
+/// Error paths are JSON paths of the equivalent JSON document. Only for an extreme amount of errors is the list cut
+/// short, with <see cref="XapiErrorCodes.ErrorsTruncated"/> as the last error.
+/// </para>
 /// </remarks>
 public static class StatementValidator
 {
@@ -27,7 +30,7 @@ public static class StatementValidator
         Guard.NotNull(statement);
         var walker = new Walker(version);
         walker.Statement(statement, walker.Root);
-        return walker.Errors;
+        return walker.Errors.Items;
     }
 
     /// <summary>Validates a batch of Statements, including that no two Statements share an id (4.1.6.1).</summary>
@@ -62,7 +65,7 @@ public static class StatementValidator
             }
         }
 
-        return walker.Errors;
+        return walker.Errors.Items;
     }
 
     /// <summary>Validates an Agent or Group on its own, for example an <c>agent</c> query parameter.</summary>
@@ -74,7 +77,7 @@ public static class StatementValidator
         Guard.NotNull(actor);
         var walker = new Walker(version);
         walker.Actor(actor, walker.Root);
-        return walker.Errors;
+        return walker.Errors.Items;
     }
 
     /// <summary>Validates an Activity on its own, including its definition's interaction rules.</summary>
@@ -86,7 +89,7 @@ public static class StatementValidator
         Guard.NotNull(activity);
         var walker = new Walker(version);
         walker.Activity(activity, walker.Root);
-        return walker.Errors;
+        return walker.Errors.Items;
     }
 
     /// <summary>Validates a Person object (identifier formats).</summary>
@@ -107,16 +110,16 @@ public static class StatementValidator
             walker.Ifi(person.MboxSha1Sums[i], walker.Root.Property("mbox_sha1sum").Index(i), atValue: true);
         }
 
-        return walker.Errors;
+        return walker.Errors.Items;
     }
 
     private sealed class Walker(XapiVersion version)
     {
-        public List<XapiError> Errors { get; } = [];
+        public ErrorCollector Errors { get; } = new();
 
         public JsonPathRef Root { get; } = new JsonPathStack().Root;
 
-        public void Add(string code, JsonPathRef path, string message) => Errors.Add(new XapiError(code, path.ToString(), message));
+        public void Add(string code, JsonPathRef path, string message) => Errors.Add(code, path, message);
 
         public void Statement(Statement statement, JsonPathRef path)
         {

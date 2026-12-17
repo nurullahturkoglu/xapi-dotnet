@@ -11,7 +11,10 @@ before sending them. Exceptions are expensive in Unity and awkward for reporting
 ## Decision
 
 - Parsing returns `XapiParseResult<T>`, and errors are `XapiError(Code, Path, Message)`.
-- All errors are collected; validation does not stop at the first one.
+- All errors are collected; validation does not stop at the first one. The one exception is a ceiling on
+  the paths and messages of all errors together, about a million characters (thousands of errors). Every error
+  repeats the path to its value, so a few kilobytes of hostile input could otherwise hold megabytes of text.
+  Beyond the ceiling the input is still rejected, and the last error is `errors.truncated`.
 - Exceptions are thrown only at API edges: `GetValueOrThrow` and the client's `ValidateBeforeSend`.
 - Error codes are stable strings such as `statement.actor.ifi.multiple`, and the documentation maps each
   code to the clause of the standard it enforces.

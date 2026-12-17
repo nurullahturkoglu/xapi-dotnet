@@ -146,4 +146,10 @@ public static class XapiErrorCodes
 
     /// <summary>Two statements in one batch share an <c>id</c> (4.1.6.1).</summary>
     public const string BatchDuplicateId = "batch.id.duplicate";
+
+    /// <summary>
+    /// The last error when there were more than can be listed: once the paths and messages reach about a million
+    /// characters, further errors are left out.
+    /// </summary>
+    public const string ErrorsTruncated = "errors.truncated";
 }

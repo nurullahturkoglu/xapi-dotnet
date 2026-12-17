@@ -71,7 +71,7 @@ internal sealed class JsonModelReader
         GroupOnly,
     }
 
-    public List<XapiError> Errors { get; } = [];
+    public ErrorCollector Errors { get; } = new();
 
     public XapiVersion Version => _version;
 
@@ -1160,7 +1160,7 @@ internal sealed class JsonModelReader
     private void TypeError(JsonPathRef path, string expected) =>
         AddError(XapiErrorCodes.JsonType, path, $"Expected {expected}.");
 
-    private void AddError(string code, JsonPathRef path, string message) => Errors.Add(new XapiError(code, path.ToString(), message));
+    private void AddError(string code, JsonPathRef path, string message) => Errors.Add(code, path, message);
 
     /// <summary>The properties an object may have, in the order of their slots in a <see cref="PropertyBag"/>.</summary>
     private sealed class PropertySet
