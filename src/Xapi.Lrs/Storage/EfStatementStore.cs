@@ -79,13 +79,17 @@ internal sealed partial class EfStatementStore(
 
             // IEEE 9274.1.1, 4.1.6.1 "Voided Statements": never returned by a query
             var visible = Within(context.Statements.AsNoTracking().Where(s => !s.IsVoided), s => s.Pk, bounds);
+            var conditions = Conditions(context, filter, bounds);
             if (filter.AuthorityKey is { } authority)
             {
-                visible = visible.Where(s => s.AuthorityKey == authority);
+                // Without statistics SQLite would read all statements of the authority from its index instead of the
+                // few that match a filter from that filter's, so next to a filter the column is hidden from it
+                visible = conditions.Count > 0 && IsSqlite(context)
+                    ? visible.Where(s => (s.AuthorityKey ?? "") == authority)
+                    : visible.Where(s => s.AuthorityKey == authority);
             }
 
             var query = visible;
-            var conditions = Conditions(context, filter, bounds);
             if (conditions.Count > 0)
             {
                 var candidates = await CandidatesAsync(context, filter, visible, conditions, bounds, take, cancellationToken).ConfigureAwait(false);
@@ -177,9 +181,9 @@ internal sealed partial class EfStatementStore(
         var context = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         await using (context.ConfigureAwait(false))
         {
-            var sha2s = context.StatementAttachments
-                .Where(a => context.Statements.Any(s => s.Pk == a.StatementPk && ids.Contains(s.StatementId)))
-                .Select(a => a.Sha2);
+            var sha2s = context.Statements
+                .Where(s => ids.Contains(s.StatementId))
+                .Join(context.StatementAttachments, s => s.Pk, a => a.StatementPk, (_, a) => a.Sha2);
             var rows = await context.AttachmentContents.AsNoTracking()
                 .Where(c => sha2s.Contains(c.Sha2))
                 .OrderBy(c => c.Sha2)
@@ -257,7 +261,7 @@ internal sealed partial class EfStatementStore(
         var fromReferences = references
             .Where(r => targets.Any(t => t.StatementId == r.DescendantId))
             .Select(r => r.AncestorPk);
-        if (context.Database.ProviderName != SqliteProviderName)
+        if (!IsSqlite(context))
         {
             return fromReferences;
         }
@@ -288,6 +292,8 @@ internal sealed partial class EfStatementStore(
             .Join(context.Statements, k => k, t => t.Pk, (_, t) => t.StatementId)
             .Join(references, id => id, r => r.DescendantId, (_, r) => r.AncestorPk);
     }
+
+    private static bool IsSqlite(XapiLrsDbContext context) => context.Database.ProviderName == SqliteProviderName;
 
     private static IQueryable<Guid> First(IQueryable<Guid> keys, bool ascending, int take) =>
         (ascending ? keys.OrderBy(k => k) : keys.OrderByDescending(k => k)).Take(take);

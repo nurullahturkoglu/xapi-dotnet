@@ -15,7 +15,7 @@ namespace Xapi.Lrs.Sqlite.Migrations
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "10.0.13");
+            modelBuilder.HasAnnotation("ProductVersion", "10.0.16");
 
             modelBuilder.Entity("Xapi.Lrs.Storage.ActivityEntity", b =>
                 {
@@ -351,6 +351,9 @@ namespace Xapi.Lrs.Sqlite.Migrations
                     b.HasIndex("StatementId")
                         .IsUnique()
                         .HasDatabaseName("ux_xapi_statement_statement_id");
+
+                    b.HasIndex("AuthorityKey", "Pk")
+                        .HasDatabaseName("ix_xapi_statement_authority_key_pk");
 
                     b.HasIndex("Registration", "Pk")
                         .HasDatabaseName("ix_xapi_statement_registration_pk");

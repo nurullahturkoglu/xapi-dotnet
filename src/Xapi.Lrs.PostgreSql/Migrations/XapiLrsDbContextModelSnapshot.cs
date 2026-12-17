@@ -17,7 +17,7 @@ namespace Xapi.Lrs.PostgreSql.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.13")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -356,6 +356,9 @@ namespace Xapi.Lrs.PostgreSql.Migrations
                     b.HasIndex("StatementId")
                         .IsUnique()
                         .HasDatabaseName("ux_xapi_statement_statement_id");
+
+                    b.HasIndex("AuthorityKey", "Pk")
+                        .HasDatabaseName("ix_xapi_statement_authority_key_pk");
 
                     b.HasIndex("Registration", "Pk")
                         .HasDatabaseName("ix_xapi_statement_registration_pk");

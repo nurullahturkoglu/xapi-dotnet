@@ -98,6 +98,103 @@ public partial class StatementQueryPlanTests(LrsHosts hosts)
         }
     }
 
+    // statements/read/mine: a credential with few or no statements in a database full of another one's
+    [Theory]
+    [MemberData(nameof(TestDatabases.All), MemberType = typeof(TestDatabases))]
+    public async Task Read_mine_reads_the_statements_of_its_authority_from_an_index(TestDatabase database)
+    {
+        var recorder = new PlanRecorder();
+        var app = await hosts.CreateAsync(database, services => Interception.Add(services, new Explainer(recorder)));
+        await StoreAsync(app.Client());
+        await AnalyzeAsync(app);
+        var mine = app.Client(LrsApp.Credentials.Mine);
+
+        recorder.Plans.Clear();
+        Assert.Empty(Ids(await mine.QueryAsync("")));
+
+        AssertReadsAnIndex(database, Assert.Single(recorder.Plans), "xapi_statement_authority_key");
+    }
+
+    // The index on the authority must not replace the one of a filter that matches far fewer statements
+    [Theory]
+    [MemberData(nameof(TestDatabases.All), MemberType = typeof(TestDatabases))]
+    public async Task Filters_of_read_mine_queries_still_read_their_own_index(TestDatabase database)
+    {
+        var recorder = new PlanRecorder();
+        var app = await hosts.CreateAsync(database, services => Interception.Add(services, new Explainer(recorder)));
+        var mine = app.Client(LrsApp.Credentials.Mine);
+        await StoreAsync(mine);
+        await AnalyzeAsync(app);
+
+        var nobody = new JsonObject { ["mbox"] = NewMbox() }.ToJsonString();
+        foreach (var query in new (string Name, string Value)[] { ("verb", NewIri("verbs")), ("registration", Guid.NewGuid().ToString()), ("activity", NewIri()), ("agent", nobody) })
+        {
+            recorder.Plans.Clear();
+            Assert.Empty(Ids(await mine.QueryAsync(Query(query))));
+
+            var plan = Assert.Single(recorder.Plans);
+            AssertReadsAnIndex(database, plan);
+            Assert.DoesNotContain("authority_key=?", plan.Text, StringComparison.Ordinal);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(TestDatabases.All), MemberType = typeof(TestDatabases))]
+    public async Task The_attachments_of_a_statement_are_found_from_the_statement(TestDatabase database)
+    {
+        var recorder = new PlanRecorder();
+        var app = await hosts.CreateAsync(database, services => Interception.Add(services, new Explainer(recorder)));
+        var client = app.Client();
+        var part = new MultipartApi.Part("an attachment"u8.ToArray());
+        for (var start = 0; start < Stored; start += 100)
+        {
+            var batch = new JsonArray([.. Enumerable.Range(0, 100).Select(_ => Statement().WithAttachments(MultipartApi.Attachment(part)))]);
+            using var post = await client.PostMultipartAsync(batch, part);
+            Assert.Equal(System.Net.HttpStatusCode.OK, post.StatusCode);
+        }
+
+        var id = Guid.NewGuid();
+        using (var put = await client.PutMultipartAsync(id, Statement().WithAttachments(MultipartApi.Attachment(part)), part))
+        {
+            Assert.Equal(System.Net.HttpStatusCode.NoContent, put.StatusCode);
+        }
+
+        await AnalyzeAsync(app);
+
+        recorder.Plans.Clear();
+        using var response = await client.GetStatementsAsync($"statementId={id}&attachments=true");
+        Assert.Equal(2, (await MultipartApi.ReadPartsAsync(response)).Count);
+
+        AssertReadsAnIndex(database, Assert.Single(recorder.Plans));
+    }
+
+    // Statistics, as autovacuum would have them on a database in use; SQLite has none unless an app asks for them
+    private static async Task AnalyzeAsync(LrsApp app)
+    {
+        if (app.Database == TestDatabase.PostgreSql)
+        {
+            await using var context = app.CreateDbContext();
+            await context.Database.ExecuteSqlRawAsync("ANALYZE", TestContext.Current.CancellationToken);
+        }
+    }
+
+    private static void AssertReadsAnIndex(TestDatabase database, Plan plan, string? index = null)
+    {
+        if (database == TestDatabase.Sqlite)
+        {
+            Assert.True(plan.FullScans.Count == 0, $"{string.Join("; ", plan.FullScans)}\n{plan.Text}");
+        }
+        else
+        {
+            Assert.True(plan.RowsRead < 50, $"{plan.RowsRead} rows read\n{plan.Text}");
+        }
+
+        if (index is not null)
+        {
+            Assert.Contains(index, plan.Text, StringComparison.Ordinal);
+        }
+    }
+
     // Statements with a verb, an activity, a learner, an instructor, a parent and a registration each, so every
     // filter has rows to walk past. Every tenth is a StatementRef to the statement before it instead.
     private static async Task StoreAsync(HttpClient client)
@@ -140,11 +237,11 @@ public partial class StatementQueryPlanTests(LrsHosts hosts)
         public ConcurrentQueue<Plan> Plans { get; } = new();
     }
 
-    // Explains every statement query before it runs
+    // Explains every statement and attachment query before it runs
     private sealed partial class Explainer(PlanRecorder recorder) : DbCommandInterceptor
     {
         // The tables a filter may only read through an index range
-        private static readonly string[] Guarded = ["xapi_statement", "xapi_statement_actor", "xapi_statement_activity"];
+        private static readonly string[] Guarded = ["xapi_statement", "xapi_statement_actor", "xapi_statement_activity", "xapi_statement_attachment"];
 
         // On SQLite also xapi_statement_ref: every filter here matches fewer statements than there are StatementRefs,
         // and the store then reads the StatementRef matches from the filter's index (StatementRefMatchesAsync).
@@ -154,9 +251,10 @@ public partial class StatementQueryPlanTests(LrsHosts hosts)
         public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
             DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
         {
-            // The page query of QueryAsync: the only one that reads payloads in key order
-            if (command.CommandText.Contains("AS \"Payload\"", StringComparison.Ordinal) &&
-                command.CommandText.Contains("ORDER BY", StringComparison.Ordinal))
+            // The page query of QueryAsync, the only one that reads payloads in key order, and the attachment list
+            if (command.CommandText.Contains("ORDER BY", StringComparison.Ordinal) &&
+                (command.CommandText.Contains("AS \"Payload\"", StringComparison.Ordinal) ||
+                 command.CommandText.Contains("xapi_statement_attachment", StringComparison.Ordinal)))
             {
                 recorder.Plans.Enqueue(command is SqliteCommand
                     ? await ExplainSqliteAsync(command, cancellationToken)
