@@ -476,4 +476,36 @@ public class DocumentTests(LrsHosts hosts)
         };
         return [.. rows.Select(r => (r.DocumentId, r.Updated))];
     }
+
+    // RFC 9110, 13.1.2: GET and HEAD answer 304 when If-None-Match names the current representation
+    [Theory]
+    [MemberData(nameof(ResourcesAndDatabases), MemberType = typeof(DocumentApi))]
+    public async Task Get_and_head_with_a_matching_if_none_match_return_304(DocumentResource resource, TestDatabase database)
+    {
+        var client = (await hosts.SharedAsync(database)).Client();
+        var target = DocTarget.New(resource);
+        await client.CreateAsync(target);
+
+        foreach (var url in new[] { target.Url, target.ListUrl() })
+        {
+            using var get = await client.SendAsync(HttpMethod.Get, url);
+            var etag = get.Headers.ETag!.ToString();
+            foreach (var method in new[] { HttpMethod.Get, HttpMethod.Head })
+            {
+                foreach (var match in new[] { etag, "W/" + etag, "\"1234\", " + etag, "*" })
+                {
+                    using var unchanged = await client.SendAsync(method, url, ifNoneMatch: match);
+                    Assert.Equal(HttpStatusCode.NotModified, unchanged.StatusCode);
+                    Assert.Equal(etag, unchanged.Headers.ETag?.ToString());
+                    Assert.Empty(await unchanged.Content.ReadAsByteArrayAsync(TestContext.Current.CancellationToken));
+                }
+
+                using var changed = await client.SendAsync(method, url, ifNoneMatch: "\"1234\"");
+                Assert.Equal(HttpStatusCode.OK, changed.StatusCode);
+            }
+        }
+
+        using var missing = await client.SendAsync(HttpMethod.Get, target.WithId("none").Url, ifNoneMatch: "*");
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+    }
 }

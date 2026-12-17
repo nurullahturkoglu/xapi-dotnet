@@ -38,6 +38,11 @@ internal static class DocumentEndpoints
             }
 
             SetETag(http, document.ETag);
+            if (IsNotModified(http.Request, document.ETag))
+            {
+                return XapiResults.Status(StatusCodes.Status304NotModified);
+            }
+
             if (!IsJson(document.ContentType))
             {
                 // The content type is whatever the client stored, text/html or image/svg+xml included. A browser
@@ -51,11 +56,17 @@ internal static class DocumentEndpoints
         }
 
         var documents = await store.ListAsync(request.Scope, request.Since, http.RequestAborted).ConfigureAwait(false);
-        var json = WriteIds(documents.Select(d => d.Id).Order(StringComparer.Ordinal));
+        var json = WriteIds(documents);
 
         // The ETag requirement covers every GET of these resources (4.1.4); for an id list it identifies the list.
         // Last-Modified is the newest listed document (1.0.3 Communication 2.2, Last Modified).
-        SetETag(http, EfDocumentStore.ETagOf(json));
+        var etag = EfDocumentStore.ETagOf(json);
+        SetETag(http, etag);
+        if (IsNotModified(http.Request, etag))
+        {
+            return XapiResults.Status(StatusCodes.Status304NotModified);
+        }
+
         return XapiResults.Json(Encoding.UTF8.GetString(json), documents.Count > 0 ? documents.Max(d => d.Updated) : null);
     }
 
@@ -111,7 +122,7 @@ internal static class DocumentEndpoints
         var stored = await ChangeAsync(store, resource, "merge", request.Scope, request.Id!, current =>
         {
             failure = null;
-            if (!preconditions.HoldFor(current))
+            if (!preconditions.HoldFor(current?.ETag))
             {
                 failure = PreconditionFailed();
                 return DocumentChange.None;
@@ -154,15 +165,28 @@ internal static class DocumentEndpoints
             return error;
         }
 
+        var preconditions = DocumentPreconditions.From(http.Request);
+
         // Without a stateId, every state document of the Activity and Agent (and registration, if given) goes
-        // (4.1.6.2, Multiple Document DELETE). A collection has no ETag, so preconditions do not apply.
+        // (4.1.6.2, Multiple Document DELETE). Preconditions compare with the ETag that GET returns for the id list.
         if (request.Id is not { } id)
         {
+            var deleted = true;
             using (var activity = XapiLrsActivities.StartWriteDocument(resource, "delete"))
             {
                 try
                 {
-                    await store.DeleteAllAsync(request.Scope, http.RequestAborted).ConfigureAwait(false);
+                    if (preconditions.Any)
+                    {
+                        deleted = await store.DeleteAllAsync(
+                            request.Scope,
+                            documents => preconditions.HoldFor(EfDocumentStore.ETagOf(WriteIds(documents))),
+                            http.RequestAborted).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await store.DeleteAllAsync(request.Scope, http.RequestAborted).ConfigureAwait(false);
+                    }
                 }
                 catch (Exception exception) when (XapiLrsActivities.Failed(activity, exception))
                 {
@@ -170,14 +194,15 @@ internal static class DocumentEndpoints
                 }
             }
 
-            return XapiResults.Status(StatusCodes.Status204NoContent);
+            return deleted
+                ? XapiResults.Status(StatusCodes.Status204NoContent)
+                : XapiResults.Problem(StatusCodes.Status412PreconditionFailed, "The list of documents has changed or does not match the If-Match or If-None-Match header. Get the list again for its current ETag.");
         }
 
-        var preconditions = DocumentPreconditions.From(http.Request);
         IResult? failure = null;
         await ChangeAsync(store, resource, "delete", request.Scope, id, current =>
         {
-            failure = preconditions.HoldFor(current) ? null : PreconditionFailed();
+            failure = preconditions.HoldFor(current?.ETag) ? null : PreconditionFailed();
             return failure is null ? DocumentChange.Delete : DocumentChange.None;
         }, http.RequestAborted).ConfigureAwait(false);
 
@@ -210,7 +235,7 @@ internal static class DocumentEndpoints
     {
         if (preconditions.Any)
         {
-            return preconditions.HoldFor(current) ? null : PreconditionFailed();
+            return preconditions.HoldFor(current?.ETag) ? null : PreconditionFailed();
         }
 
         // 2.0 (4.1.4): a PUT without If-Match or If-None-Match must not replace an existing document, on all
@@ -296,6 +321,12 @@ internal static class DocumentEndpoints
             if (!RequestReading.TryParseUuid(registrationValue, out var parsed))
             {
                 error = BadRequest($"registration '{registrationValue}' is not a UUID.");
+                return false;
+            }
+
+            if (parsed == Guid.Empty)
+            {
+                error = BadRequest("The all-zero UUID is not a registration. Leave the parameter out for documents without one.");
                 return false;
             }
 
@@ -390,13 +421,17 @@ internal static class DocumentEndpoints
 
     private static void SetETag(HttpContext http, string etag) => http.Response.Headers.ETag = $"\"{etag}\"";
 
-    private static byte[] WriteIds(IEnumerable<string> ids)
+    // RFC 9110, 13.1.2: GET and HEAD compare weakly
+    private static bool IsNotModified(HttpRequest request, string etag) =>
+        DocumentPreconditions.From(request).IfNoneMatch is { } ifNoneMatch && (ifNoneMatch.IsAny || ifNoneMatch.Contains(etag, weak: true));
+
+    private static byte[] WriteIds(IReadOnlyList<DocumentSummary> documents)
     {
         var buffer = new ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(buffer))
         {
             writer.WriteStartArray();
-            foreach (var id in ids)
+            foreach (var id in documents.Select(d => d.Id).Order(StringComparer.Ordinal))
             {
                 writer.WriteStringValue(id);
             }

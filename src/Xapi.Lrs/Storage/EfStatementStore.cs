@@ -12,8 +12,6 @@ internal sealed partial class EfStatementStore(
     XapiLrsDatabaseProvider provider,
     ILogger<EfStatementStore> logger) : IStatementStore
 {
-    private const int MaxAttempts = 8;
-
     // On SQLite, how far the xapi_statement_ref rows of a query are counted to choose where its StatementRef matches
     // start (StatementRefMatchesAsync). Counting reads an index only, about 0.3 ms for 10,000 rows.
     private const int MaxStatementRefsCounted = 10_000;
@@ -23,30 +21,22 @@ internal sealed partial class EfStatementStore(
 
     private static readonly string VoidedVerb = Verbs.VoidedId.Value;
 
-    public async Task<StatementStoreResult> StoreAsync(IReadOnlyList<StatementRecord> statements, bool updateDefinitions, CancellationToken cancellationToken = default)
+    public Task<StatementStoreResult> StoreAsync(IReadOnlyList<StatementRecord> statements, bool updateDefinitions, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(statements);
         if (statements.Count == 0)
         {
-            return StatementStoreResult.Stored;
+            return Task.FromResult(StatementStoreResult.Stored);
         }
 
         // A concurrent writer of the same statement id or activity makes one transaction fail on a unique key
         // or a serialization check. Running the whole batch again then sees the other write and decides
         // between "equivalent, nothing to do" and 409.
-        for (var attempt = 1; ; attempt++)
-        {
-            try
-            {
-                return await TryStoreAsync(statements, updateDefinitions, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception exception) when (attempt < MaxAttempts && provider.IsTransientWriteFailure(exception))
-            {
-                LogRetry(logger, attempt, exception);
-                var delay = TimeSpan.FromMilliseconds((5 << attempt) + Random.Shared.Next(0, 10 << attempt));
-                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
-            }
-        }
+        return WriteRetry.RunAsync(
+            provider,
+            () => TryStoreAsync(statements, updateDefinitions, cancellationToken),
+            (attempt, exception) => LogRetry(logger, attempt, exception),
+            cancellationToken);
     }
 
     public async Task<StoredStatement?> GetAsync(Guid statementId, CancellationToken cancellationToken = default)
