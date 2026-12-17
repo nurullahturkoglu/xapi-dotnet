@@ -310,7 +310,7 @@ internal static class XapiFormats
 
     private static bool IsAsciiLetterOrDigit(char c) => IsAsciiLetter(c) || IsDigit(c);
 
-    private static bool IsHex(string value)
+    public static bool IsHex(string value)
     {
         foreach (var c in value)
         {
@@ -336,7 +336,7 @@ internal static class XapiFormats
         return true;
     }
 
-    private static bool IsDigits(string value)
+    public static bool IsDigits(string value)
     {
         foreach (var c in value)
         {

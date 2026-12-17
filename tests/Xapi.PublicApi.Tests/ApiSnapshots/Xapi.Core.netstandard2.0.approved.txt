@@ -312,6 +312,7 @@ namespace Xapi
         public const string ContextRevision = "context.revision.object";
         public const string ContextVersion = "context.version";
         public const string Duration = "format.duration";
+        public const string ErrorsTruncated = "errors.truncated";
         public const string GroupMemberMissing = "group.member.missing";
         public const string GroupMemberNotAgent = "group.member.not-agent";
         public const string IfiMissing = "actor.ifi.missing";
@@ -417,6 +418,9 @@ namespace Xapi.Json
         public static Xapi.Json.XapiParseResult<Xapi.Activity> ParseActivity(string json, Xapi.XapiVersion version, Xapi.Json.XapiReadMode mode = 0) { }
         public static Xapi.Json.XapiParseResult<Xapi.Actor> ParseActor(System.ReadOnlySpan<byte> utf8Json, Xapi.XapiVersion version, Xapi.Json.XapiReadMode mode = 0) { }
         public static Xapi.Json.XapiParseResult<Xapi.Actor> ParseActor(string json, Xapi.XapiVersion version, Xapi.Json.XapiReadMode mode = 0) { }
+        public static Xapi.Json.XapiParseResult<Xapi.Context> ParseContext(System.ReadOnlySpan<byte> utf8Json, Xapi.XapiVersion version, Xapi.Json.XapiReadMode mode = 0) { }
+        public static Xapi.Json.XapiParseResult<Xapi.Context> ParseContext(System.Text.Json.JsonElement json, Xapi.XapiVersion version, Xapi.Json.XapiReadMode mode = 0) { }
+        public static Xapi.Json.XapiParseResult<Xapi.Context> ParseContext(string json, Xapi.XapiVersion version, Xapi.Json.XapiReadMode mode = 0) { }
         public static Xapi.Json.XapiParseResult<Xapi.Person> ParsePerson(System.ReadOnlySpan<byte> utf8Json, Xapi.XapiVersion version, Xapi.Json.XapiReadMode mode = 0) { }
         public static Xapi.Json.XapiParseResult<Xapi.Person> ParsePerson(string json, Xapi.XapiVersion version, Xapi.Json.XapiReadMode mode = 0) { }
         public static Xapi.Json.XapiParseResult<Xapi.Statement> ParseStatement(System.ReadOnlySpan<byte> utf8Json, Xapi.XapiVersion version, Xapi.Json.XapiReadMode mode = 0) { }
@@ -428,12 +432,14 @@ namespace Xapi.Json
         public static string SerializeAbout(Xapi.About about, Xapi.XapiVersion version) { }
         public static string SerializeActivity(Xapi.Activity activity, Xapi.XapiVersion version, Xapi.Json.StatementFormat format = 0, System.Collections.Generic.IReadOnlyList<string>? acceptLanguages = null) { }
         public static string SerializeActor(Xapi.Actor actor, Xapi.XapiVersion version) { }
+        public static string SerializeContext(Xapi.Context context, Xapi.XapiVersion version) { }
         public static string SerializePerson(Xapi.Person person, Xapi.XapiVersion version) { }
         public static string SerializeStatement(Xapi.Statement statement, Xapi.XapiVersion version, Xapi.Json.StatementFormat format = 0, System.Collections.Generic.IReadOnlyList<string>? acceptLanguages = null) { }
         public static string SerializeStatements(System.Collections.Generic.IEnumerable<Xapi.Statement> statements, Xapi.XapiVersion version, Xapi.Json.StatementFormat format = 0, System.Collections.Generic.IReadOnlyList<string>? acceptLanguages = null) { }
         public static void WriteAbout(System.Text.Json.Utf8JsonWriter writer, Xapi.About about, Xapi.XapiVersion version) { }
         public static void WriteActivity(System.Text.Json.Utf8JsonWriter writer, Xapi.Activity activity, Xapi.XapiVersion version, Xapi.Json.StatementFormat format = 0, System.Collections.Generic.IReadOnlyList<string>? acceptLanguages = null) { }
         public static void WriteActor(System.Text.Json.Utf8JsonWriter writer, Xapi.Actor actor, Xapi.XapiVersion version) { }
+        public static void WriteContext(System.Text.Json.Utf8JsonWriter writer, Xapi.Context context, Xapi.XapiVersion version) { }
         public static void WritePerson(System.Text.Json.Utf8JsonWriter writer, Xapi.Person person, Xapi.XapiVersion version) { }
         public static void WriteStatement(System.Text.Json.Utf8JsonWriter writer, Xapi.Statement statement, Xapi.XapiVersion version, Xapi.Json.StatementFormat format = 0, System.Collections.Generic.IReadOnlyList<string>? acceptLanguages = null) { }
         public static void WriteStatements(System.Text.Json.Utf8JsonWriter writer, System.Collections.Generic.IEnumerable<Xapi.Statement> statements, Xapi.XapiVersion version, Xapi.Json.StatementFormat format = 0, System.Collections.Generic.IReadOnlyList<string>? acceptLanguages = null) { }

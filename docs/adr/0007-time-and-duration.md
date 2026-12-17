@@ -12,6 +12,8 @@ compares durations to 0.01 seconds and allows an LRS to truncate them.
 ## Decision
 
 - Reading accepts RFC 3339 timestamps (in 2.0 also with a space instead of `T`) and converts them to UTC.
+- A leap second (`:60`) is accepted only as the last second of a month in UTC, where RFC 3339 allows one, and is
+  read as the first instant of the next month. There is no table of past leap seconds, because it would go stale.
 - Writing always uses `Z` and at least three fractional digits; seven when there are sub-millisecond ticks.
 - Durations keep their original string. Comparison is to 0.01 seconds.
 

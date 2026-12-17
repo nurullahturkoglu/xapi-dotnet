@@ -13,6 +13,11 @@ namespace Xapi;
 /// expects. Results are converted to UTC (IEEE 9274.1.1, 4.2.7 "Timestamps").
 /// </para>
 /// <para>
+/// A leap second (<c>:60</c>) is accepted only as the last second of a month in UTC, the only place one can be
+/// inserted (RFC 3339 5.6 and 5.7), and is read as the first instant of the next month. Whether that month had a
+/// leap second is not checked.
+/// </para>
+/// <para>
 /// Writing always uses UTC with a <c>Z</c> suffix and a fixed number of fraction digits: three, or seven when
 /// the value has sub-millisecond ticks. Trimming trailing zeros makes some LRS conformance checks flaky
 /// (ADL CTS issue #281), so they are never trimmed.
@@ -118,13 +123,19 @@ public static class XapiTimestamp
             return false;
         }
 
-        // RFC 3339 allows a leap second (:60); represent it as the first instant of the next minute.
+        // A leap second (:60) is represented as the first instant of the next minute.
         var leap = second == 60;
         try
         {
             var local = new DateTime(year, month, day, hour, minute, leap ? 59 : second, DateTimeKind.Unspecified)
                 .AddTicks(fractionTicks + (leap ? TimeSpan.TicksPerSecond : 0));
-            timestamp = new DateTimeOffset(local, offset).ToUniversalTime();
+            var utc = new DateTimeOffset(local, offset).ToUniversalTime();
+            if (leap && (utc.Day != 1 || utc.TimeOfDay >= TimeSpan.FromSeconds(1)))
+            {
+                return false;
+            }
+
+            timestamp = utc;
             return true;
         }
         catch (ArgumentOutOfRangeException)

@@ -86,4 +86,17 @@ public class XapiDurationTests
 
     [Fact]
     public void Default_is_zero() => Assert.Equal("PT0S", default(XapiDuration).ToString());
+
+    [Theory]
+    [InlineData("PT79228162514264337593543950335S", "PT79228162514264337593543950334S")]
+    [InlineData("PT1000000000000000000000000000S", "PT1000000000000000000000000001S")]
+    [InlineData("P79228162514264337593543950335Y", "P79228162514264337593543950334Y")]
+    [InlineData("PT123456789012345678901234567.89S", "PT123456789012345678901234567.88S")]
+    public void Every_accepted_duration_can_be_compared_and_hashed(string text, string other)
+    {
+        var duration = XapiDuration.Parse(text);
+        Assert.Equal(duration, XapiDuration.Parse(text));
+        Assert.Equal(duration.GetHashCode(), XapiDuration.Parse(text).GetHashCode());
+        Assert.NotEqual(duration, XapiDuration.Parse(other));
+    }
 }

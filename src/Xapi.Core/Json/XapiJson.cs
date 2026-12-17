@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -15,7 +16,8 @@ namespace Xapi.Json;
 /// Reading collects every error with a JSON path instead of stopping at the first. In
 /// <see cref="XapiReadMode.Strict"/> mode the result is also validated with <see cref="StatementValidator"/>;
 /// validation runs only when the JSON could be turned into a model, so a document with structural errors
-/// reports those first.
+/// reports those first. Only for input with an extreme amount of errors is the list cut short, with
+/// <see cref="XapiErrorCodes.ErrorsTruncated"/> as the last error.
 /// </para>
 /// <para>
 /// Writing emits only properties the standard defines, timestamps in UTC with fixed fraction digits, and
@@ -52,7 +54,7 @@ public static class XapiJson
     /// <param name="mode">How strictly to read.</param>
     /// <returns>The Statement, or every error found.</returns>
     public static XapiParseResult<Statement> ParseStatement(JsonElement json, XapiVersion version, XapiReadMode mode = XapiReadMode.Strict) =>
-        Finish(new JsonModelReader(version, mode), json, (reader, root) => ReadStatement(reader, root, mode));
+        Finish(json, version, mode, (reader, root) => ReadStatement(reader, root, mode));
 
     /// <summary>Reads a Statement batch: a JSON array of Statements, or a single Statement object.</summary>
     /// <remarks>In strict mode the batch is validated with <see cref="StatementValidator.ValidateBatch"/>, which also rejects duplicate ids.</remarks>
@@ -77,7 +79,7 @@ public static class XapiJson
     /// <param name="mode">How strictly to read.</param>
     /// <returns>The Statements, or every error found.</returns>
     public static XapiParseResult<XapiList<Statement>> ParseStatements(JsonElement json, XapiVersion version, XapiReadMode mode = XapiReadMode.Strict) =>
-        Finish(new JsonModelReader(version, mode), json, (reader, root) => ReadStatements(reader, root, mode));
+        Finish(json, version, mode, (reader, root) => ReadStatements(reader, root, mode));
 
     /// <summary>Reads an Agent or Group, for example the <c>agent</c> query parameter.</summary>
     /// <param name="utf8Json">UTF-8 JSON text.</param>
@@ -110,6 +112,34 @@ public static class XapiJson
     /// <returns>The Activity, or every error found.</returns>
     public static XapiParseResult<Activity> ParseActivity(string json, XapiVersion version, XapiReadMode mode = XapiReadMode.Strict) =>
         ParseActivity(Utf8(json), version, mode);
+
+    /// <summary>Reads a Context on its own, for example the <c>contextTemplate</c> of cmi5 launch data.</summary>
+    /// <remarks>
+    /// No property is required, so a partial context is valid. The rule that <c>revision</c> and <c>platform</c> need
+    /// an Activity as the Statement's object is checked only when the Context is part of a Statement.
+    /// </remarks>
+    /// <param name="utf8Json">UTF-8 JSON text.</param>
+    /// <param name="version">The xAPI version whose rules apply.</param>
+    /// <param name="mode">How strictly to read.</param>
+    /// <returns>The Context, or every error found.</returns>
+    public static XapiParseResult<Context> ParseContext(ReadOnlySpan<byte> utf8Json, XapiVersion version, XapiReadMode mode = XapiReadMode.Strict) =>
+        Parse(utf8Json, version, mode, (reader, root) => ReadContext(reader, root, mode));
+
+    /// <summary>Reads a Context on its own.</summary>
+    /// <param name="json">JSON text.</param>
+    /// <param name="version">The xAPI version whose rules apply.</param>
+    /// <param name="mode">How strictly to read.</param>
+    /// <returns>The Context, or every error found.</returns>
+    public static XapiParseResult<Context> ParseContext(string json, XapiVersion version, XapiReadMode mode = XapiReadMode.Strict) =>
+        ParseContext(Utf8(json), version, mode);
+
+    /// <summary>Reads a Context from an already parsed JSON value, for example a property of cmi5 launch data.</summary>
+    /// <param name="json">The JSON value.</param>
+    /// <param name="version">The xAPI version whose rules apply.</param>
+    /// <param name="mode">How strictly to read.</param>
+    /// <returns>The Context, or every error found.</returns>
+    public static XapiParseResult<Context> ParseContext(JsonElement json, XapiVersion version, XapiReadMode mode = XapiReadMode.Strict) =>
+        Finish(json, version, mode, (reader, root) => ReadContext(reader, root, mode));
 
     /// <summary>Reads a Person object (a response of the Agents resource).</summary>
     /// <param name="utf8Json">UTF-8 JSON text.</param>
@@ -237,6 +267,25 @@ public static class XapiJson
     public static string SerializeActivity(Activity activity, XapiVersion version, StatementFormat format = StatementFormat.Exact, IReadOnlyList<string>? acceptLanguages = null) =>
         Serialize(writer => WriteActivity(writer, activity, version, format, acceptLanguages));
 
+    /// <summary>Writes a Context on its own.</summary>
+    /// <param name="writer">The destination.</param>
+    /// <param name="context">The Context.</param>
+    /// <param name="version">The xAPI version to write for.</param>
+    /// <exception cref="InvalidOperationException">The Context uses <c>contextAgents</c> or <c>contextGroups</c> and <paramref name="version"/> is 1.0.3.</exception>
+    public static void WriteContext(Utf8JsonWriter writer, Context context, XapiVersion version)
+    {
+        Guard.NotNull(writer);
+        Guard.NotNull(context);
+        new JsonModelWriter(writer, version, StatementFormat.Exact, null).WriteContext(context);
+    }
+
+    /// <summary>Serializes a Context on its own, for example as the <c>contextTemplate</c> of cmi5 launch data.</summary>
+    /// <param name="context">The Context.</param>
+    /// <param name="version">The xAPI version to write for.</param>
+    /// <returns>Compact JSON text.</returns>
+    /// <exception cref="InvalidOperationException">The Context uses <c>contextAgents</c> or <c>contextGroups</c> and <paramref name="version"/> is 1.0.3.</exception>
+    public static string SerializeContext(Context context, XapiVersion version) => Serialize(writer => WriteContext(writer, context, version));
+
     /// <summary>Writes a Person object.</summary>
     /// <param name="writer">The destination.</param>
     /// <param name="person">The Person.</param>
@@ -276,6 +325,9 @@ public static class XapiJson
     private static Statement? ReadStatement(JsonModelReader reader, JsonElement root, XapiReadMode mode) =>
         Validated(reader, reader.ReadStatement(root, reader.Root), mode, StatementValidator.Validate);
 
+    private static Context? ReadContext(JsonModelReader reader, JsonElement root, XapiReadMode mode) =>
+        Validated(reader, reader.ReadContext(root, reader.Root), mode, StatementValidator.ValidateContext);
+
     private static XapiList<Statement>? ReadStatements(JsonModelReader reader, JsonElement root, XapiReadMode mode)
     {
         XapiList<Statement>? statements;
@@ -300,7 +352,7 @@ public static class XapiJson
         }
         else
         {
-            reader.Errors.Add(new XapiError(XapiErrorCodes.JsonType, JsonPath.Root, "Expected a Statement object or an array of Statements."));
+            reader.Errors.Add(XapiErrorCodes.JsonType, reader.Root, "Expected a Statement object or an array of Statements.");
             return null;
         }
 
@@ -347,17 +399,24 @@ public static class XapiJson
 
         using (document)
         {
-            return Finish(new JsonModelReader(version, mode), document.RootElement, read);
+            return Finish(document.RootElement, version, mode, read);
         }
     }
 
-    private static XapiParseResult<T> Finish<T>(JsonModelReader reader, JsonElement root, ReadRoot<T> read)
+    private static XapiParseResult<T> Finish<T>(JsonElement root, XapiVersion version, XapiReadMode mode, ReadRoot<T> read)
         where T : class
     {
+        var text = root.ValueKind == JsonValueKind.Undefined ? default : JsonMarshal.GetRawUtf8Value(root);
+        if (!JsonText.IsUtf8(text))
+        {
+            return new XapiParseResult<T>([new XapiError(XapiErrorCodes.JsonSyntax, JsonPath.Root, "The JSON is not valid UTF-8.")]);
+        }
+
+        var reader = new JsonModelReader(version, mode, JsonText.HasUnpairedSurrogate(text));
         var value = read(reader, root);
         return value is not null && reader.Errors.Count == 0
             ? new XapiParseResult<T>(value)
-            : new XapiParseResult<T>(reader.Errors.Count > 0 ? reader.Errors : [new XapiError(XapiErrorCodes.JsonType, JsonPath.Root, "The JSON could not be read.")]);
+            : new XapiParseResult<T>(reader.Errors.Count > 0 ? reader.Errors.Items : [new XapiError(XapiErrorCodes.JsonType, JsonPath.Root, "The JSON could not be read.")]);
     }
 
     private static byte[] Utf8(string json) => Encoding.UTF8.GetBytes(Guard.NotNull(json));

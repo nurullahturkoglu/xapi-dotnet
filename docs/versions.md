@@ -23,7 +23,8 @@ and `2.0.x` to 2.0.0. Anything else, including `0.95`, `1.1.0` and `2.1.0`, is n
 | Timestamps | `T` between date and time. | `T` or a space. |
 
 Both versions require a UTC offset on timestamps and reject `-00:00`. The library writes timestamps in UTC
-with a `Z` and always three (or seven) fraction digits.
+with a `Z` and always three (or seven) fraction digits. A leap second (`:60`) is accepted only at the end of a
+month in UTC, and is read as the first instant of the next month.
 
 1.0.3 compares durations as text, and 2.0 ignores precision beyond 0.01 second. `XapiDuration` compares
 component by component and ignores precision beyond 0.01 second in both versions, so `PT1.001S` equals `PT1S`

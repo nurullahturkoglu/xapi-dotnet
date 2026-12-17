@@ -6,7 +6,10 @@ namespace Xapi;
 /// </summary>
 public static class XapiErrorCodes
 {
-    /// <summary>The input is not well-formed JSON, or has content after the first value.</summary>
+    /// <summary>
+    /// The input is not well-formed JSON, has content after the first value, or has text that is not valid Unicode:
+    /// bytes that are not UTF-8, or an escape such as <c>\uD800</c> for half of a surrogate pair.
+    /// </summary>
     public const string JsonSyntax = "json.syntax";
 
     /// <summary>A value has the wrong JSON type, for example a string where a number or an object is required (4.2.1).</summary>
@@ -146,4 +149,10 @@ public static class XapiErrorCodes
 
     /// <summary>Two statements in one batch share an <c>id</c> (4.1.6.1).</summary>
     public const string BatchDuplicateId = "batch.id.duplicate";
+
+    /// <summary>
+    /// The last error when there were more than can be listed: once the paths and messages reach about a million
+    /// characters, further errors are left out.
+    /// </summary>
+    public const string ErrorsTruncated = "errors.truncated";
 }

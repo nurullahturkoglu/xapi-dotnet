@@ -376,4 +376,13 @@ public class StatementValidatorTests
         using var document = JsonDocument.Parse("""{"anything": [null, "goes"]}""");
         AssertValid(Base with { Result = new Result { Extensions = Extensions.Create(new Iri("http://example.com/x"), document.RootElement) } });
     }
+
+    [Fact]
+    public void The_text_of_all_errors_together_is_limited()
+    {
+        var bad = new Agent(new Mbox(new string('x', 1000)));
+        var errors = StatementValidator.ValidateActor(new Group(XapiList.CreateRange(Enumerable.Repeat(bad, 5000))), XapiVersion.V2_0_0);
+        Assert.True(errors.Sum(e => e.Path.Length + e.Message.Length) < 1_100_000);
+        Assert.Equal(XapiErrorCodes.ErrorsTruncated, errors[^1].Code);
+    }
 }
