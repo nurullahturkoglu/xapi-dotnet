@@ -9,6 +9,10 @@ listed under a "Breaking" heading.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-17
+
+A security update. The `netstandard2.0` packages require a System.Text.Json version without two known denial of service vulnerabilities, and the `xapi-lrs` image moves to the current .NET 10 runtime. The libraries have no code changes. The LRS still passes both ADL conformance batteries in full on SQLite and PostgreSQL (xAPI 2.0.0: 1435 of 1435, 1.0.3: 1365 of 1365) and the 5,299 tests pass on Linux. Of the 12 Unity tests, 11 pass in the editor and in a Linux IL2CPP player; in WebGL 8 pass, before and after the reload.
+
 ### Security
 
 - `Xapi.Core`, `Xapi.Client` and `Xapi.Client.Outbox`: the `netstandard2.0` builds require System.Text.Json 10.0.16 (was 10.0.0), which fixes two denial of service vulnerabilities, CVE-2026-128145 and CVE-2026-136570. They also require Microsoft.Bcl.AsyncInterfaces 10.0.16, which that version depends on. On `net10.0` System.Text.Json comes with the runtime, so update the runtime to 10.0.16.
@@ -103,7 +107,8 @@ The first preview of all six packages. The LRS passes both ADL conformance batte
 - `Xapi.Lrs`: the form of an Alternate Request Syntax request, which is read before the request is authenticated, is limited to `MaxAlternateRequestBytes` (1 MiB by default) instead of the server's request body limit; larger forms get 413.
 - docs/lrs.md covers rate limiting against secret guessing, CORS for browser clients, and keeping agent email addresses out of request logs.
 
-[Unreleased]: https://github.com/nurullahturkoglu/xapi-dotnet/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/nurullahturkoglu/xapi-dotnet/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/nurullahturkoglu/xapi-dotnet/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/nurullahturkoglu/xapi-dotnet/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/nurullahturkoglu/xapi-dotnet/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/nurullahturkoglu/xapi-dotnet/compare/v0.1.0-preview.1...v0.2.0
