@@ -254,8 +254,11 @@ jobs:
 
       - name: Refuses to start without credentials
         run: |
-          if timeout 60 docker run --rm xapi-lrs; then
-            echo "::error::The image started without LrsHost__Key and LrsHost__Secret"
+          status=0
+          output=$(timeout 60 docker run --rm xapi-lrs 2>&1) || status=$?
+          echo "$output"
+          if [ "$status" -ne 1 ] || ! grep -qF 'Set LrsHost:Key and LrsHost:Secret' <<< "$output"; then
+            echo "::error::Expected the image to exit with 1 and ask for LrsHost:Key and LrsHost:Secret, but the exit code is $status"
             exit 1
           fi
 
