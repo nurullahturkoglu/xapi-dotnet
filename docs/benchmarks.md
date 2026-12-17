@@ -247,7 +247,9 @@ per class, plus `lrs-retries.md` with the retry counts. Useful variations:
   are stable) and takes much longer; use it, on an idle machine, before quoting a number.
 - `XAPI_BENCH_POSTGRES=1` adds PostgreSQL to the LRS benchmarks. It starts the same image as the
   conformance job with Testcontainers, so Docker must be running. `XAPI_BENCH_POSTGRES_CONNECTION` points
-  them at a server of your own instead; each benchmark process creates its own database there.
+  them at a server of your own instead (PostgreSQL 13 or later, with a role that can create databases).
+  Each benchmark process creates its own database there, and they are dropped at the end of the run. An
+  interrupted run leaves them behind; drop the databases whose names start with `xapi_bench_`.
 
 CI builds the benchmarks project with the rest of the solution but does not run it: shared CI runners are
 too noisy for the numbers to mean anything.

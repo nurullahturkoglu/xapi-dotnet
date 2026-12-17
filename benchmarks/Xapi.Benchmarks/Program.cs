@@ -1,6 +1,7 @@
 using BenchmarkDotNet.Configs;
 using BenchmarkDotNet.Jobs;
 using BenchmarkDotNet.Running;
+using Npgsql;
 using Testcontainers.PostgreSql;
 using Xapi.Benchmarks;
 using Xapi.Benchmarks.Lrs;
@@ -26,6 +27,9 @@ var counters = Path.Combine(config.ArtifactsPath, "counters", DateTime.UtcNow.To
 Directory.CreateDirectory(counters);
 Environment.SetEnvironmentVariable(BenchmarkCounters.DirectoryVariable, counters);
 
+var databasePrefix = $"xapi_bench_{Guid.NewGuid():N}_";
+Environment.SetEnvironmentVariable(LrsDatabases.PostgreSqlPrefixVariable, databasePrefix);
+
 PostgreSqlContainer? postgres = null;
 if (Environment.GetEnvironmentVariable(LrsDatabases.PostgreSqlSwitch) == "1" &&
     string.IsNullOrEmpty(Environment.GetEnvironmentVariable(LrsDatabases.PostgreSqlConnectionVariable)))
@@ -45,6 +49,17 @@ finally
     if (postgres is not null)
     {
         await postgres.DisposeAsync();
+    }
+    else if (LrsDatabases.All().Contains(LrsDatabases.PostgreSql))
+    {
+        try
+        {
+            await LrsDatabases.DropPostgreSqlAsync(databasePrefix);
+        }
+        catch (NpgsqlException ex)
+        {
+            Console.Error.WriteLine($"Could not drop the databases named {databasePrefix}*: {ex.Message}");
+        }
     }
 }
 

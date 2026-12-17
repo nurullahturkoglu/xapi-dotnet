@@ -59,7 +59,7 @@ public sealed class LrsServer : IAsyncDisposable
                 break;
             case LrsDatabases.PostgreSql:
                 // A database per server; the migrations create it
-                lrs.UsePostgreSql(new NpgsqlConnectionStringBuilder(LrsDatabases.PostgreSqlConnectionString) { Database = name }.ToString());
+                lrs.UsePostgreSql(new NpgsqlConnectionStringBuilder(LrsDatabases.PostgreSqlConnectionString) { Database = LrsDatabases.NewPostgreSqlName() }.ToString());
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(database), database, "Unknown database.");
