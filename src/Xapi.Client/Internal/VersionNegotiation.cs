@@ -7,13 +7,18 @@ namespace Xapi.Client.Internal;
 internal sealed class VersionNegotiation
 {
     private readonly object _lock = new();
+    private readonly bool _fixed;
     private Task<XapiVersion>? _task;
 
     public VersionNegotiation()
     {
     }
 
-    public VersionNegotiation(XapiVersion version) => _task = Task.FromResult(version);
+    public VersionNegotiation(XapiVersion version)
+    {
+        _fixed = true;
+        _task = Task.FromResult(version);
+    }
 
     /// <summary>The version, if it is fixed or a negotiation has finished.</summary>
     public XapiVersion? Known
@@ -47,6 +52,21 @@ internal sealed class VersionNegotiation
         }
 
         return task.IsCompleted || !cancellationToken.CanBeCanceled ? task : WaitAsync(task, cancellationToken);
+    }
+
+    /// <summary>
+    /// Forgets a negotiated version the LRS rejected, so the next call negotiates again. Does nothing when the version
+    /// is fixed, or when another caller has negotiated a different one since.
+    /// </summary>
+    public void Invalidate(XapiVersion rejected)
+    {
+        lock (_lock)
+        {
+            if (!_fixed && Known == rejected)
+            {
+                _task = null;
+            }
+        }
     }
 
     private static async Task<XapiVersion> WaitAsync(Task<XapiVersion> task, CancellationToken cancellationToken)

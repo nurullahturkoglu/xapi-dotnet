@@ -46,6 +46,12 @@ internal static class FailureClassifier
             return FailureKind.Transient;
         }
 
+        // The status is about the xAPI version, not about the Statements
+        if (exception is XapiVersionException)
+        {
+            return FailureKind.Pause;
+        }
+
         return exception.StatusCode switch
         {
             HttpStatusCode.BadRequest or (HttpStatusCode)422 => FailureKind.Rejected,

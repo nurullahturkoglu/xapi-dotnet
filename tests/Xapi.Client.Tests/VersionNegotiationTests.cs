@@ -1,4 +1,5 @@
 using System.Net;
+using Xapi.Client.Internal;
 using Xapi.Client.Tests.Fakes;
 using Xapi.Client.Tests.TestData;
 using static Xapi.Client.Tests.Fakes.TestToken;
@@ -63,8 +64,63 @@ public class VersionNegotiationTests
         handler.Respond(HttpStatusCode.ServiceUnavailable);
         handler.RespondJson("{\"version\":[\"2.0.0\"]}");
 
-        await Assert.ThrowsAsync<XapiHttpException>(() => client.GetVersionAsync(cancellationToken: Ct));
+        var exception = await Assert.ThrowsAsync<XapiVersionException>(() => client.GetVersionAsync(cancellationToken: Ct));
+        Assert.True(exception.IsTransient);
         Assert.Equal(XapiVersion.V2_0_0, await client.GetVersionAsync(cancellationToken: Ct));
+    }
+
+    [Fact]
+    public async Task Failed_about_request_is_reported_as_a_version_error_with_the_response()
+    {
+        var (client, handler) = Negotiating();
+        handler.Respond(HttpStatusCode.BadRequest, "no", "text/plain");
+
+        var exception = await Assert.ThrowsAsync<XapiVersionException>(() => client.SaveStatementAsync(Samples.Statement(), cancellationToken: Ct));
+
+        Assert.Equal((HttpStatusCode.BadRequest, "no"), (exception.StatusCode, exception.ResponseBody));
+        Assert.Contains("GET /xapi/about", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Negotiated_version_the_lrs_rejects_is_negotiated_again_by_the_next_call()
+    {
+        var (client, handler) = Negotiating();
+        handler.RespondJson("{\"version\":[\"2.0.0\"]}");
+        handler.Respond(HttpStatusCode.BadRequest, "Unsupported x-experience-api-version", "text/plain");
+        handler.RespondJson("{\"version\":[\"1.0.3\"]}");
+        handler.Respond(HttpStatusCode.NotFound);
+
+        await Assert.ThrowsAsync<XapiVersionException>(() => client.GetStatementAsync(Samples.Id(1), cancellationToken: Ct));
+        await client.GetStatementAsync(Samples.Id(1), cancellationToken: Ct);
+
+        Assert.Equal(
+            ["about 2.0.0", "statements 2.0.0", "about 2.0.0", "statements 1.0.3"],
+            handler.Requests.Select(r => $"{r.Path.Substring(TestClient.Endpoint.Length)} {r.Header("X-Experience-API-Version")}"));
+    }
+
+    [Fact]
+    public async Task Fixed_version_the_lrs_rejects_stays()
+    {
+        var (client, handler) = TestClient.Create(XapiVersion.V2_0_0);
+        handler.Respond(HttpStatusCode.BadRequest, "X-Experience-API-Version 2.0.0 is not supported", "text/plain");
+
+        await Assert.ThrowsAsync<XapiVersionException>(() => client.GetStatementAsync(Samples.Id(1), cancellationToken: Ct));
+
+        Assert.Equal(XapiVersion.V2_0_0, await client.GetVersionAsync(cancellationToken: Ct));
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public void Late_rejection_of_an_old_version_does_not_discard_a_newer_negotiation()
+    {
+        var negotiation = new VersionNegotiation();
+        _ = negotiation.GetAsync(() => Task.FromResult(XapiVersion.V1_0_3), Ct);
+
+        negotiation.Invalidate(XapiVersion.V2_0_0);
+        Assert.Equal(XapiVersion.V1_0_3, negotiation.Known);
+
+        negotiation.Invalidate(XapiVersion.V1_0_3);
+        Assert.Null(negotiation.Known);
     }
 
     [Fact]

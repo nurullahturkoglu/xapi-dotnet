@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using Xapi.Client.Outbox.Tests.Fakes;
+using Xapi.Json;
 using static Xapi.Client.Outbox.Tests.Fakes.Samples;
 
 namespace Xapi.Client.Outbox.Tests;
@@ -392,6 +393,134 @@ public class ClassificationTests
         var result = await h.Outbox.FlushAsync(Ct);
 
         Assert.Equal(OutboxState.Paused, result.Status.State);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Login_page_does_not_count_as_delivery(int count)
+    {
+        await using var h = Harness.Create();
+        await h.EnqueueAsync(count);
+        h.Lrs.Next(_ => FakeLrs.Response(HttpStatusCode.OK, "<html>Log in</html>", "text/html"));
+
+        var result = await h.Outbox.FlushAsync(Ct);
+
+        AssertWaitingToRetry(result, pending: count);
+    }
+
+    [Fact]
+    public async Task Ids_that_were_not_sent_do_not_count_as_delivery()
+    {
+        await using var h = Harness.Create();
+        await h.EnqueueAsync(2);
+        h.Lrs.Next(_ => FakeLrs.Response(HttpStatusCode.OK, $"[\"{Id(8)}\",\"{Id(9)}\"]", "application/json"));
+
+        var result = await h.Outbox.FlushAsync(Ct);
+
+        AssertWaitingToRetry(result, pending: 2);
+    }
+
+    [Fact]
+    public async Task Batch_answered_with_204_is_delivered()
+    {
+        await using var h = Harness.Create();
+        await h.EnqueueAsync(2);
+        h.Lrs.Next(HttpStatusCode.NoContent);
+
+        var result = await h.Outbox.FlushAsync(Ct);
+
+        Assert.Equal((2, 0), (result.Delivered, result.Status.PendingCount));
+    }
+
+    [Fact]
+    public async Task Conflict_check_that_returns_another_statement_keeps_the_statement()
+    {
+        await using var h = Harness.Create();
+        await h.Outbox.EnqueueAsync(Statement(1, Id(1)), Ct);
+        h.Lrs.Next(HttpStatusCode.Conflict, "conflict").Next(_ => FakeLrs.Response(
+            HttpStatusCode.OK, XapiJson.SerializeStatement(Statement(1, Id(2)), XapiVersion.V2_0_0), "application/json"));
+
+        var result = await h.Outbox.FlushAsync(Ct);
+
+        AssertWaitingToRetry(result, pending: 1);
+    }
+
+    [Fact]
+    public async Task Statement_the_version_cannot_express_is_isolated_with_validation_off()
+    {
+        await using var h = Harness.Create(version: XapiVersion.V1_0_3, configureClient: o => o.ValidateBeforeSend = false);
+        var twoOnly = await h.Outbox.EnqueueAsync(Statement(1) with { Context = new Context { ContextAgents = [new ContextAgent(Learner)] } }, Ct);
+        await h.EnqueueAsync(1, first: 2);
+
+        var result = await h.Outbox.FlushAsync(Ct);
+
+        Assert.Equal((1, 1), (result.Delivered, result.DeadLettered));
+        Assert.Equal(twoOnly, Assert.Single(await h.Outbox.GetDeadLettersAsync(Ct)).StatementId);
+    }
+
+    [Fact]
+    public async Task Rejected_about_request_pauses_without_dead_letters()
+    {
+        await using var h = Harness.Create(configureClient: o => o.Version = null);
+        await h.EnqueueAsync(3);
+        for (var i = 0; i < 5; i++)
+        {
+            h.Lrs.Next(HttpStatusCode.BadRequest, "no");
+        }
+
+        var result = await h.Outbox.FlushAsync(Ct);
+
+        Assert.Equal(OutboxState.Paused, result.Status.State);
+        Assert.Equal((3, 0), (result.Status.PendingCount, result.Status.DeadLetterCount));
+        Assert.All(h.Lrs.Requests, r => Assert.True(r.IsAbout));
+        Assert.All(await h.Store.GetPendingAsync(10, Ct), e => Assert.Equal(0, e.Attempts));
+    }
+
+    [Theory]
+    [InlineData(503, "down")]
+    [InlineData(200, "<html>captive portal</html>")]
+    public async Task About_request_that_may_succeed_later_is_transient(int status, string body)
+    {
+        await using var h = Harness.Create(configureClient: o => o.Version = null);
+        await h.EnqueueAsync(2);
+        h.Lrs.Next((HttpStatusCode)status, body);
+
+        var result = await h.Outbox.FlushAsync(Ct);
+
+        AssertWaitingToRetry(result, pending: 2);
+    }
+
+    [Fact]
+    public async Task Version_the_lrs_stopped_supporting_is_negotiated_again()
+    {
+        await using var h = Harness.Create(configureClient: o => o.Version = null);
+        await h.EnqueueAsync(1);
+        await h.Outbox.FlushAsync(Ct);
+        var ids = await h.EnqueueAsync(2, first: 2);
+        h.Lrs.OnlyVersion = XapiVersion.V1_0_3;
+
+        var result = await h.Outbox.FlushAsync(Ct);
+
+        Assert.Equal((2, 0), (result.Delivered, result.DeadLettered));
+        Assert.Equal(ids, h.Lrs.StoredIds.Skip(1));
+        Assert.Equal(
+            ["about 2.0.0", "statements 2.0.0", "statements 2.0.0", "about 2.0.0", "statements 1.0.3"],
+            h.Lrs.Requests.Select(r => $"{r.Uri.Segments.Last()} {r.Version}"));
+    }
+
+    [Fact]
+    public async Task Rejected_fixed_version_pauses_without_dead_letters()
+    {
+        var lrs = new FakeLrs { OnlyVersion = XapiVersion.V1_0_3 };
+        await using var h = Harness.Create(lrs: lrs, version: XapiVersion.V2_0_0);
+        await h.EnqueueAsync(3);
+
+        var result = await h.Outbox.FlushAsync(Ct);
+
+        Assert.Equal(OutboxState.Paused, result.Status.State);
+        Assert.Equal((3, 0), (result.Status.PendingCount, result.Status.DeadLetterCount));
+        Assert.Contains("X-Experience-API-Version", result.Status.LastError, StringComparison.Ordinal);
     }
 
     [Fact]

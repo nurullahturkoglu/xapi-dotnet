@@ -73,6 +73,11 @@ public sealed partial class StatementOutbox
                 await FailedAsync(entries, error, counts).ConfigureAwait(false);
                 return false;
 
+            case FailureKind.Pause when error is XapiVersionException && !counts.Renegotiated:
+                // The client forgot the version the LRS rejected, so sending again asks the About resource first
+                counts.Renegotiated = true;
+                return await SendAsync(client, entries, counts, cancellationToken).ConfigureAwait(false);
+
             case FailureKind.Pause:
                 Pause(error);
                 return false;
@@ -292,5 +297,7 @@ public sealed partial class StatementOutbox
         public int Delivered { get; set; }
 
         public int DeadLettered { get; set; }
+
+        public bool Renegotiated { get; set; }
     }
 }

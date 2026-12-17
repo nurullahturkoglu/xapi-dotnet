@@ -160,6 +160,7 @@ public class ErrorTests
         Assert.Equal(HttpStatusCode.Conflict, new XapiConflictException().StatusCode);
         Assert.Equal("{}", new XapiConflictException("conflict", "{}").ResponseBody);
         Assert.Equal(HttpStatusCode.PreconditionFailed, new XapiPreconditionFailedException("changed").StatusCode);
+        Assert.Equal(default, new XapiVersionException().StatusCode);
         Assert.False(new XapiHttpException().IsTransient);
     }
 }

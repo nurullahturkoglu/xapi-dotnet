@@ -167,4 +167,11 @@ namespace Xapi.Client
         public XapiPreconditionFailedException(string message, System.Exception innerException) { }
         public XapiPreconditionFailedException(string message, string? responseBody) { }
     }
+    public sealed class XapiVersionException : Xapi.Client.XapiHttpException
+    {
+        public XapiVersionException() { }
+        public XapiVersionException(string message) { }
+        public XapiVersionException(string message, System.Exception innerException) { }
+        public XapiVersionException(string message, System.Net.HttpStatusCode statusCode, string? responseBody = null, System.TimeSpan? retryAfter = default, System.Exception? innerException = null) { }
+    }
 }

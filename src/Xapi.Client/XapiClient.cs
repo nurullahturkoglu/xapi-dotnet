@@ -17,7 +17,8 @@ namespace Xapi.Client;
 /// <remarks>
 /// <para>
 /// Error responses throw <see cref="XapiHttpException"/>, or its subclasses <see cref="XapiConflictException"/>
-/// (409) and <see cref="XapiPreconditionFailedException"/> (412). Methods that fetch one thing by id return
+/// (409), <see cref="XapiPreconditionFailedException"/> (412) and <see cref="XapiVersionException"/> (the xAPI
+/// version could not be negotiated or was rejected). Methods that fetch one thing by id return
 /// <see langword="null"/> on 404 instead. Network failures and timeouts surface unchanged as
 /// <see cref="HttpRequestException"/> and <see cref="TaskCanceledException"/>. Nothing is retried.
 /// </para>
@@ -164,7 +165,17 @@ public partial class XapiClient
     private async Task<XapiVersion> NegotiateAsync()
     {
         // Not cancellable by one caller: others may be waiting for the same negotiation. HttpClient.Timeout bounds it.
-        var about = await GetAboutAsync(XapiVersion.V2_0_0, CancellationToken.None).ConfigureAwait(false);
+        About about;
+        try
+        {
+            about = await GetAboutAsync(XapiVersion.V2_0_0, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (XapiHttpException exception) when (exception is not XapiVersionException)
+        {
+            throw new XapiVersionException(
+                $"The xAPI version could not be negotiated. {exception.Message}", exception.StatusCode, exception.ResponseBody, exception.RetryAfter, exception);
+        }
+
         XapiVersion? best = null;
         foreach (var text in about.Version)
         {
@@ -219,7 +230,28 @@ public partial class XapiClient
 
         // Handlers other than SocketsHttpHandler may leave it unset; error messages use it
         response.RequestMessage ??= request;
+        if (response.StatusCode == HttpStatusCode.BadRequest)
+        {
+            await ThrowIfVersionRejectedAsync(response, version, cancellationToken).ConfigureAwait(false);
+        }
+
         return response;
+    }
+
+    // The standard gives a rejected version the same 400 as an invalid request, so the only sign is an LRS that
+    // names the header in its explanation
+    private async Task ThrowIfVersionRejectedAsync(HttpResponseMessage response, XapiVersion version, CancellationToken cancellationToken)
+    {
+        var text = Encoding.UTF8.GetString(await ReadBytesAsync(response, cancellationToken).ConfigureAwait(false));
+        if (text.IndexOf(VersionHeader, StringComparison.OrdinalIgnoreCase) < 0)
+        {
+            return;
+        }
+
+        Negotiation.Invalidate(version);
+        var message = $"The LRS answered 400 to {Describe(response)} because of the {VersionHeader} header ({version.HeaderValue}).{Excerpt(text)}";
+        response.Dispose();
+        throw new XapiVersionException(message, HttpStatusCode.BadRequest, text);
     }
 
     private static async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken cancellationToken)

@@ -38,6 +38,9 @@ internal sealed class FakeLrs : HttpMessageHandler
     /// <summary>Stores the Statements of the next write, then throws as if the response was lost.</summary>
     public bool LoseNextResponse { get; set; }
 
+    /// <summary>The one version the LRS speaks: About lists it, and other version headers get 400. Null accepts all.</summary>
+    public XapiVersion? OnlyVersion { get; set; }
+
     /// <summary>Awaited before each request is handled, after it is recorded.</summary>
     public Func<LrsRequest, Task>? BeforeHandle { get; set; }
 
@@ -94,7 +97,8 @@ internal sealed class FakeLrs : HttpMessageHandler
 #else
         var body = request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync();
 #endif
-        var recorded = new LrsRequest(request.Method, request.RequestUri!, body);
+        var version = request.Headers.TryGetValues("X-Experience-API-Version", out var versions) ? versions.Single() : null;
+        var recorded = new LrsRequest(request.Method, request.RequestUri!, body) { Version = version };
         Func<LrsRequest, HttpResponseMessage>? next;
         lock (_lock)
         {
@@ -126,6 +130,16 @@ internal sealed class FakeLrs : HttpMessageHandler
 
     private HttpResponseMessage Handle(LrsRequest request)
     {
+        if (request.IsAbout)
+        {
+            return Response(HttpStatusCode.OK, $"{{\"version\":[\"{(OnlyVersion ?? XapiVersion.V2_0_0).HeaderValue}\"]}}", "application/json");
+        }
+
+        if (OnlyVersion is { } only && request.Version != only.HeaderValue)
+        {
+            return Response(HttpStatusCode.BadRequest, $"X-Experience-API-Version {request.Version} is not supported");
+        }
+
         if (request.Method == HttpMethod.Get)
         {
             return Get(request);
@@ -196,6 +210,11 @@ internal sealed class FakeLrs : HttpMessageHandler
 
 internal sealed record LrsRequest(HttpMethod Method, Uri Uri, string Body)
 {
+    /// <summary>The <c>X-Experience-API-Version</c> header.</summary>
+    public string? Version { get; init; }
+
+    public bool IsAbout => Uri.AbsolutePath.EndsWith("/about", StringComparison.Ordinal);
+
     /// <summary>The Statements in a PUT or POST body.</summary>
     public IReadOnlyList<Statement> Statements => Body.TrimStart() is { Length: > 0 } trimmed && trimmed[0] == '['
         ? XapiJson.ParseStatements(Body, XapiVersion.V2_0_0, XapiReadMode.Lenient).GetValueOrThrow()

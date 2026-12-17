@@ -247,6 +247,18 @@ public class StatementTests
     }
 
     [Fact]
+    public async Task Invalid_statement_is_rejected_after_the_negotiation_when_no_version_is_set()
+    {
+        var (client, handler) = TestClient.Create(configure: o => o.Version = null);
+        handler.RespondJson("{\"version\":[\"2.0.0\"]}");
+        var invalid = Samples.Statement() with { Result = new Result { Score = new Score { Scaled = 2 } } };
+
+        await Assert.ThrowsAsync<XapiValidationException>(() => client.SaveStatementAsync(invalid, cancellationToken: Ct));
+
+        Assert.Equal(TestClient.Endpoint + "about", handler.Single.Path);
+    }
+
+    [Fact]
     public async Task Batch_with_a_repeated_id_is_rejected_before_any_request()
     {
         var (client, handler) = TestClient.Create();
