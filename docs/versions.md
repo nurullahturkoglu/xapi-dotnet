@@ -56,7 +56,7 @@ returned as they were stored, so a 1.0.3 client can receive a statement stored b
 `Xapi.Client` negotiates the version through the About resource unless `XapiClientOptions.Version` is set,
 and prefers 2.0.0 (see [client.md](client.md#versions-and-negotiation)). Statements are validated against the
 version in use before they are sent, so a statement with `contextAgents` fails with `XapiValidationException`
-when the LRS only speaks 1.0.3, without a request. A statement that is valid in both versions works with
+when the LRS only speaks 1.0.3, and is not sent. A statement that is valid in both versions works with
 both.
 
 `StatementOutbox.EnqueueAsync` validates with the 2.0.0 rules, which accept everything 1.0.3 does, because

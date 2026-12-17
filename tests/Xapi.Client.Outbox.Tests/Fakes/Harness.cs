@@ -29,16 +29,18 @@ internal sealed class Harness : IAsyncDisposable
 
     public XapiClient Client { get; }
 
-    public static Harness Create(Action<OutboxOptions>? configure = null, OutboxStore? store = null, FakeLrs? lrs = null, XapiVersion? version = null, OutboxMetrics? metrics = null)
+    public static Harness Create(Action<OutboxOptions>? configure = null, OutboxStore? store = null, FakeLrs? lrs = null, XapiVersion? version = null, OutboxMetrics? metrics = null, Action<XapiClientOptions>? configureClient = null)
     {
         lrs ??= new FakeLrs();
         var time = new FakeTimeProvider(Start);
-        var client = new XapiClient(new HttpClient(lrs), new XapiClientOptions
+        var clientOptions = new XapiClientOptions
         {
             Endpoint = new Uri(Endpoint),
             Version = version ?? XapiVersion.V2_0_0,
             Credentials = XapiCredentials.Basic("key", "secret"),
-        });
+        };
+        configureClient?.Invoke(clientOptions);
+        var client = new XapiClient(new HttpClient(lrs), clientOptions);
         var options = new OutboxOptions { TimeProvider = time };
         configure?.Invoke(options);
         store ??= new InMemoryOutboxStore();

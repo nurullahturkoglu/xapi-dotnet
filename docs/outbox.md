@@ -48,6 +48,10 @@ the outbox is first resolved, at the latest when the host starts. To open it asy
 the store from `await FileOutboxStore.OpenAsync(directory)` to the overload that takes a factory:
 `.AddOutbox(_ => store)`.
 
+A service collection holds one outbox, so a second `AddOutbox` call throws `InvalidOperationException`. To
+change its options later, use `services.Configure<OutboxOptions>(...)`. For a second LRS, create the outbox
+with `new StatementOutbox(client, store)` as above.
+
 ## Delivery guarantees
 
 Delivery is **at least once**. A statement leaves the store only after the LRS has answered for it, so a
@@ -70,7 +74,7 @@ says when it happened, and validates the statement with the xAPI 2.0.0 rules (a 
 
 | What happened | What the outbox does |
 | --- | --- |
-| 200, 204 | Delivered: removed from the store, `Delivered` event. |
+| 204, or 200 with the ids of the batch | Delivered: removed from the store, `Delivered` event. |
 | 200 with ids missing for statements the LRS already had (lrsql does this) | Delivered; the client returns the ids it sent. |
 | 400 or 422 for a batch | The batch is split in halves, recursively, until the invalid statements are found; about 2·log2(n) extra requests per invalid statement. The valid ones are delivered in order. |
 | 400 or 422 for one statement | Dead letter (`Rejected`), with the status code and the LRS's response body. |
@@ -80,9 +84,10 @@ says when it happened, and validates the statement with the xAPI 2.0.0 rules (a 
 | 413 for a batch | The batch is split in halves, and the batch size is lowered for the rest of the outbox's life. |
 | 413 for one statement | Dead letter (`TooLarge`). |
 | 408, 429, 5xx (except 501 and 505), network error, timeout | Transient: the statements stay and the attempt is counted. The outbox waits a random delay between half and all of `InitialRetryDelay × 2^(n−1)` (at most `MaxRetryDelay`), or the LRS's `Retry-After` if that is longer. Nothing else is sent until then. |
-| A 2xx response the client cannot read (for example a proxy's HTML page) | Transient. Sending again is safe because the ids are fixed. |
+| A 2xx response that does not show the LRS stored the statements: an HTML page (a login page, for example), a redirect that became a GET, 202, or ids that were not sent | Transient. Sending again is safe because the ids are fixed. |
 | Any other exception (a failing token provider, a handler bug) | Transient. Keeping the statements is safer than dead-lettering a healthy queue. |
 | 401, 403 | Paused: nothing is sent and nothing is dead-lettered until `Resume()` is called or a new outbox is created. `Paused` event; the status shows the error. |
+| The LRS refuses the xAPI version (400 that names the `X-Experience-API-Version` header), or the About request that negotiates it fails permanently | The batch is sent once more, which negotiates again unless `XapiClientOptions.Version` is set. If that fails too, paused as above. |
 | Other 4xx and 3xx, 501, 505, no common xAPI version | Paused, as above. These mean the endpoint or configuration is wrong, and dead-lettering would empty the queue one statement at a time. |
 | Transient failures reach `MaxAttempts` (off by default) | Dead letter (`MaxAttemptsExceeded`). |
 
@@ -99,12 +104,17 @@ are raised on the thread that runs the flush; exceptions thrown by handlers are 
 Dead letters stay in the store with the statement, the reason, the status code, the response body (cut at
 16 KiB), the enqueue time and the number of attempts. `GetDeadLettersAsync` lists them,
 `RequeueDeadLetterAsync` and `RequeueAllDeadLettersAsync` move them back to the end of the queue with no
-attempts, and `RemoveDeadLetterAsync` deletes one. They do not count towards `MaxQueueSize`.
+attempts, and `RemoveDeadLetterAsync` deletes one. They do not count towards `MaxQueueSize` while they are dead
+letters, but a requeued one does. When the queue is full, `RequeueDeadLetterAsync` throws `OutboxFullException`
+like `EnqueueAsync`, and the dead letter stays. `RequeueAllDeadLettersAsync` requeues as many as fit, oldest
+first, and returns how many; call it again when the queue has room.
 
 ## Metrics
 
 The outbox reports on the client's `Xapi.Client` meter (`XapiClientDiagnostics.MeterName`), next to
-`xapi.client.statements.sent`, which counts what it delivers. The names are constants of `OutboxDiagnostics`.
+`xapi.client.statements.sent`, which counts the statements of successful save requests. A statement delivered
+through a 409, because the LRS already had it, is not in that counter; for delivery totals use the `Delivered`
+event or the flush results. The names are constants of `OutboxDiagnostics`.
 
 | Instrument | Type | Unit | Tags |
 | --- | --- | --- | --- |
@@ -158,7 +168,8 @@ The directory holds:
   `{"crc":"<CRC-32 in hex>","record":{...}}` and a newline. The CRC covers the exact UTF-8 bytes of the record
   object. Records are `add` (a statement, its enqueue time, attempts and last error), `remove` (delivered
   ids), `attempt` (ids and error of a failed send), `dead` (a complete dead letter), `requeue` and
-  `removeDead`. Statements are stored as xAPI 2.0.0 JSON.
+  `removeDead`. Statements are stored as xAPI 2.0.0 JSON. A record may nest 1,000 levels deep; a statement
+  with deeper extensions is refused by `EnqueueAsync` with an `InvalidOperationException`, and nothing is stored.
 - `outbox.lock`, held open with exclusive sharing while the store is open, so a second store in this or
   another process fails with an `IOException` instead of corrupting the journal.
 - Rarely, `outbox.v1.jsonl.tmp` (an interrupted compaction, deleted on open) and

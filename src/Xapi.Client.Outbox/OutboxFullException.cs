@@ -1,8 +1,9 @@
 namespace Xapi.Client.Outbox;
 
 /// <summary>
-/// Thrown by <see cref="StatementOutbox.EnqueueAsync"/> when <see cref="OutboxOptions.MaxQueueSize"/> Statements
-/// are already waiting. The Statement was not stored.
+/// Thrown by <see cref="StatementOutbox.EnqueueAsync"/> and <see cref="StatementOutbox.RequeueDeadLetterAsync"/> when
+/// <see cref="OutboxOptions.MaxQueueSize"/> Statements are already waiting. The Statement was not stored, or stays a
+/// dead letter.
 /// </summary>
 public sealed class OutboxFullException : InvalidOperationException
 {

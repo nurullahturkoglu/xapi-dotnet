@@ -17,7 +17,13 @@ public sealed partial class StatementOutbox
             while (!IsPaused)
             {
                 var batch = await _store.GetPendingAsync(_batchSize, cancellationToken).ConfigureAwait(false);
-                if (batch.Count == 0 || !await SendAsync(client, batch, counts, cancellationToken).ConfigureAwait(false))
+                if (batch.Count == 0)
+                {
+                    ClearExpiredRetry();
+                    break;
+                }
+
+                if (!await SendAsync(client, batch, counts, cancellationToken).ConfigureAwait(false))
                 {
                     break;
                 }
@@ -72,6 +78,11 @@ public sealed partial class StatementOutbox
             case FailureKind.Transient:
                 await FailedAsync(entries, error, counts).ConfigureAwait(false);
                 return false;
+
+            case FailureKind.Pause when error is XapiVersionException && !counts.Renegotiated:
+                // The client forgot the version the LRS rejected, so sending again asks the About resource first
+                counts.Renegotiated = true;
+                return await SendAsync(client, entries, counts, cancellationToken).ConfigureAwait(false);
 
             case FailureKind.Pause:
                 Pause(error);
@@ -251,6 +262,18 @@ public sealed partial class StatementOutbox
         }
     }
 
+    /// <summary>Nothing is left to retry: without this, the loop would see a retry that is due for ever.</summary>
+    private void ClearExpiredRetry()
+    {
+        lock (_stateGate)
+        {
+            if (_retryAt <= _time.GetUtcNow())
+            {
+                _retryAt = null;
+            }
+        }
+    }
+
     private void Pause(Exception error)
     {
         lock (_stateGate)
@@ -292,5 +315,7 @@ public sealed partial class StatementOutbox
         public int Delivered { get; set; }
 
         public int DeadLettered { get; set; }
+
+        public bool Renegotiated { get; set; }
     }
 }

@@ -509,14 +509,15 @@ public sealed class FileOutboxStore : OutboxStore, IDisposable
         {
             using (var temporary = new FileStream(temporaryPath, FileMode.Create, FileAccess.Write, FileShare.None))
             {
-                foreach (var entry in _queue.Pending)
-                {
-                    length += Write(temporary, new AddRecord(entry), entry.StatementId, pendingBytes);
-                }
-
+                // Dead letters first: reading one back removes a pending entry with the same id that precedes it
                 foreach (var deadLetter in _queue.DeadLetters)
                 {
                     length += Write(temporary, new DeadLetterRecord(deadLetter), deadLetter.StatementId, deadBytes);
+                }
+
+                foreach (var entry in _queue.Pending)
+                {
+                    length += Write(temporary, new AddRecord(entry), entry.StatementId, pendingBytes);
                 }
 
                 temporary.Flush(flushToDisk: true);

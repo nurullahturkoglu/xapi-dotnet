@@ -24,12 +24,22 @@ public sealed class XapiClientOptions
     /// <summary>
     /// Whether Statements are validated with <see cref="Validation.StatementValidator"/> before they are sent.
     /// Defaults to <see langword="true"/>. Invalid Statements then fail with <see cref="XapiValidationException"/>
-    /// without a request, instead of a 400 from the LRS.
+    /// and are not sent, instead of a 400 from the LRS.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// The rules depend on the xAPI version, so the first call may still ask the About resource. Setting
+    /// <see cref="Version"/> avoids that request.
+    /// </para>
+    /// <para>
     /// The check also matches attachment data with the Statements: every Attachment without a <c>fileUrl</c> needs
     /// an <see cref="AttachmentPayload"/> with the same SHA-2 (<see cref="XapiErrorCodes.AttachmentPayloadMissing"/>),
     /// and every payload must belong to an Attachment (<see cref="XapiErrorCodes.AttachmentPayloadUnreferenced"/>).
+    /// </para>
+    /// <para>
+    /// With the check off, a Statement the version has no JSON for, such as one with
+    /// <see cref="Context.ContextAgents"/> and xAPI 1.0.3, still fails with <see cref="XapiValidationException"/>.
+    /// </para>
     /// </remarks>
     public bool ValidateBeforeSend { get; set; } = true;
 }

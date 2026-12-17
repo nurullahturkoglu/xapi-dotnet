@@ -34,6 +34,31 @@ public class AttachmentTests(LrsqlFixture lrs)
 
     [Theory]
     [MemberData(nameof(Data.Versions), MemberType = typeof(Data))]
+    public async Task One_statement_comes_back_with_its_attachment_data_before_and_after_voiding(string version)
+    {
+        var client = lrs.CreateClient(Data.Parse(version));
+        var payload = AttachmentPayload.Create(Binary, "application/octet-stream");
+        var statement = Data.NewStatement() with
+        {
+            Attachments = [payload.ToAttachment(new Iri("https://example.com/attachment-usage/evidence"), LanguageMap.Create("en-US", "Evidence"))],
+        };
+        var id = await client.SaveStatementAsync(statement, [payload], Ct);
+
+        var stored = await client.GetStatementWithAttachmentsAsync(id, cancellationToken: Ct);
+        await client.VoidStatementAsync(id, statement.Actor, Ct);
+        var voided = await client.GetVoidedStatementWithAttachmentsAsync(id, cancellationToken: Ct);
+
+        Assert.Null(await client.GetStatementWithAttachmentsAsync(id, cancellationToken: Ct));
+        Assert.All([stored, voided], result =>
+        {
+            Assert.NotNull(result);
+            Assert.Equal(id, result.Statement.Id);
+            Assert.Equal(Binary, Assert.Single(result.Attachments).Content.ToArray());
+        });
+    }
+
+    [Theory]
+    [MemberData(nameof(Data.Versions), MemberType = typeof(Data))]
     public async Task Batch_with_shared_attachment_sends_the_data_once(string version)
     {
         var client = lrs.CreateClient(Data.Parse(version));

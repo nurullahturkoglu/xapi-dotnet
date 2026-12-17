@@ -179,6 +179,65 @@ public sealed class FileOutboxStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Compaction_keeps_a_corrected_statement_and_the_dead_letter_with_the_same_id()
+    {
+        var corrected = new OutboxEntry(Entry(1).Statement with { Verb = Verbs.Passed }, Harness.Start);
+        using (var store = await FileOutboxStore.OpenCoreAsync(_directory.Path, compactionThreshold: 4096, Ct))
+        {
+            await store.AddAsync(Entry(1), Ct);
+            await store.MoveToDeadLettersAsync(DeadLetter(1), Ct);
+            await store.AddAsync(corrected, Ct);
+            for (var i = 2; i <= 30; i++)
+            {
+                await store.AddAsync(Entry(i), Ct);
+                await store.RemoveAsync([Id(i)], Ct);
+            }
+        }
+
+        // Without compaction the journal would have 61 lines
+        Assert.InRange(File.ReadAllLines(_directory.Journal).Length, 2, 30);
+        using var reopened = await FileOutboxStore.OpenAsync(_directory.Path, Ct);
+        Assert.Null(reopened.Recovery);
+        Assert.Equal([corrected], await reopened.GetPendingAsync(10, Ct));
+        Assert.Equal([DeadLetter(1)], await reopened.GetDeadLettersAsync(Ct));
+    }
+
+    [Theory]
+    [InlineData(60)]
+    [InlineData(996)]
+    public async Task Deeply_nested_statement_survives_reopening(int arrays)
+    {
+        // 996 arrays inside record, statement, result and extensions reach the depth of 1000 the writer allows
+        var entry = Nested(1, arrays);
+        var deadLetter = new OutboxDeadLetter(Nested(2, arrays).Statement, OutboxDeadLetterReason.Rejected, "400 Bad Request", Harness.Start);
+        using (var store = await FileOutboxStore.OpenAsync(_directory.Path, Ct))
+        {
+            await store.AddAsync(entry, Ct);
+            await store.MoveToDeadLettersAsync(deadLetter, Ct);
+        }
+
+        using var reopened = await FileOutboxStore.OpenAsync(_directory.Path, Ct);
+
+        Assert.Null(reopened.Recovery);
+        Assert.Equal(entry.StatementId, Assert.Single(await reopened.GetPendingAsync(10, Ct)).StatementId);
+        Assert.Equal(deadLetter.StatementId, Assert.Single(await reopened.GetDeadLettersAsync(Ct)).StatementId);
+    }
+
+    [Fact]
+    public async Task Statement_nested_too_deeply_to_read_back_is_refused_and_not_stored()
+    {
+        using (var store = await FileOutboxStore.OpenAsync(_directory.Path, Ct))
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => store.AddAsync(Nested(1, 997), Ct).AsTask());
+            await store.AddAsync(Entry(2), Ct);
+        }
+
+        using var reopened = await FileOutboxStore.OpenAsync(_directory.Path, Ct);
+        Assert.Null(reopened.Recovery);
+        Assert.Equal([Entry(2)], await reopened.GetPendingAsync(10, Ct));
+    }
+
+    [Fact]
     public async Task Second_store_on_the_same_directory_is_refused()
     {
         using (var store = await FileOutboxStore.OpenAsync(_directory.Path, Ct))
@@ -283,5 +342,13 @@ public sealed class FileOutboxStoreTests : IDisposable
         Assert.Equal((Id(1), OutboxDeadLetterReason.Conflict), (deadLetter.StatementId, deadLetter.Reason));
         Assert.Equal(2, Number(Assert.Single(lrs.Stored)));
         Assert.Equal(0, await third.GetPendingCountAsync(Ct));
+    }
+
+    private static OutboxEntry Nested(int n, int arrays)
+    {
+        var json = new string('[', arrays) + "0" + new string(']', arrays);
+        using var document = JsonDocument.Parse(json, new JsonDocumentOptions { MaxDepth = arrays });
+        var extensions = Extensions.Create(new Iri("https://example.com/ext"), document.RootElement);
+        return new OutboxEntry(Entry(n).Statement with { Result = new Result { Extensions = extensions } }, Harness.Start);
     }
 }

@@ -39,6 +39,10 @@ LRS lists a 2.0 version, otherwise 1.0.3 if it lists a 1.0 version. If it lists 
 life of the service provider); a failed negotiation is tried again on the next call. `GetVersionAsync` returns
 the version in use.
 
+When the About request fails, or the LRS answers 400 to a request and names the `X-Experience-API-Version`
+header, the client throws `XapiVersionException`. A negotiated version that was refused, for example after an LRS
+upgrade, is forgotten, and the next call negotiates again.
+
 To skip negotiation, set the version:
 
 <!-- snippet: client-version -->
@@ -76,6 +80,11 @@ On net10.0, `AddXapiClient` registers `XapiClient` as the typed client of a name
 (`XapiClientServiceCollectionExtensions.HttpClientName`, "Xapi.Client") from `IHttpClientFactory`. The
 client is transient, as typed clients are; the negotiated version is shared by every instance.
 
+A service collection holds one client, so a second `AddXapiClient` call throws `InvalidOperationException`. To
+change the options of a registered client, for example in an integration test, use
+`services.Configure<XapiClientOptions>(...)`. For a second LRS, create the client with `new XapiClient(...)`
+and register it yourself, for example as a keyed service.
+
 The client does not retry. To retry transient failures, add a resilience handler from
 `Microsoft.Extensions.Http.Resilience` to the `HttpClient` that `AddXapiClient` returns:
 
@@ -110,8 +119,12 @@ var voided = await client.GetVoidedStatementAsync(ids[1]);
 - `SaveStatementAsync` sends PUT with `statementId` when the statement has an `Id`, and POST otherwise. It
   returns the id and does not change the statement.
 - `SaveStatementsAsync` sends one POST; the LRS stores all statements or none. An empty list returns at once.
+- A 2xx status alone does not count as stored. An HTML page, 202, a redirect that turned the PUT into a GET, or
+  ids that do not belong to the statements sent throw `XapiHttpException`.
 - `GetStatementAsync` returns `null` when the LRS answers 404. Voided statements are only returned by
   `GetVoidedStatementAsync`. Both take a `StatementFormat` (`Exact`, `Ids` or `Canonical`).
+  `GetStatementWithAttachmentsAsync` and `GetVoidedStatementWithAttachmentsAsync` also return the
+  [attachment data](#attachments).
 - `VoidStatementAsync` stores a statement with the `voided` verb and a StatementRef to the voided one, and
   returns the voiding statement's id.
 
@@ -228,7 +241,17 @@ With `ValidateBeforeSend`, every Attachment without a `fileUrl` needs a payload 
 code `attachment.payload.missing`), and every payload needs an Attachment (`attachment.payload.unreferenced`,
 whose path is the payload's index in the list, such as `attachments[0]`, since payloads are not part of the
 JSON). Both codes are constants on `XapiErrorCodes`.
-Attachments that only point to a `fileUrl` need no payload. The client integration tests send and receive
+Attachments that only point to a `fileUrl` need no payload.
+
+To fetch one statement by id together with its data, for example to check a signature, use
+`GetStatementWithAttachmentsAsync`, or `GetVoidedStatementWithAttachmentsAsync` when it has been voided. Both
+return a `StatementWithAttachments` (`Statement` and `Attachments`), or `null` on 404.
+
+Received data must match its declared SHA-2 and belong to an Attachment of a returned statement; otherwise the
+call throws `XapiHttpException`. An LRS may leave data out, so look payloads up by `Sha2` instead of expecting
+one for every Attachment.
+
+The client integration tests send and receive
 attachments against lrsql, and the LRS tests against `Xapi.Lrs`.
 
 `StatementSigner` signs a statement and returns it with its signature attachment and the JWS to send with it;
@@ -244,10 +267,11 @@ About resource.
 
 | Exception | When |
 | --- | --- |
-| `XapiValidationException` | A statement is invalid for the xAPI version in use and `ValidateBeforeSend` is on. Nothing was sent. `Errors` lists each problem with a JSON path and an error code. Also thrown, as the inner exception of `XapiHttpException`, when a response body is not valid xAPI. |
+| `XapiValidationException` | A statement is invalid for the xAPI version in use and `ValidateBeforeSend` is on, or the version has no JSON for it (a 2.0-only property and 1.0.3). The statement was not sent; the first call may have asked the About resource for the version, which setting `Version` avoids. `Errors` lists each problem with a JSON path and an error code. Also thrown, as the inner exception of `XapiHttpException`, when a response body is not valid xAPI. |
 | `XapiConflictException` | 409: the LRS has a different statement with the same id, or a document PUT had no precondition and the document exists. |
 | `XapiPreconditionFailedException` | 412: an `If-Match` or `If-None-Match` precondition failed. |
 | `XapiHttpException` | Any other error status, or a successful response the client cannot read. `StatusCode`, `ResponseBody`, `RetryAfter` and `IsTransient` (408, 429, and 5xx except 501 and 505) describe it. The conflict and precondition exceptions derive from it. |
+| `XapiVersionException` | The LRS refused the `X-Experience-API-Version` header, or the About request that negotiates the version failed. The statement itself was not judged. Derives from `XapiHttpException`. |
 | `NotSupportedException` | Version negotiation found no version both sides support. |
 | `HttpRequestException`, `TaskCanceledException` | No response: a network error, or the `HttpClient` timeout. |
 
@@ -259,7 +283,7 @@ try
 }
 catch (XapiValidationException exception)
 {
-    // Nothing was sent: the statement breaks a rule of the xAPI version in use
+    // The statement was not sent: it breaks a rule of the xAPI version in use
     foreach (var error in exception.Errors)
     {
         Console.WriteLine($"{error.Path}: {error.Message} ({error.Code})");

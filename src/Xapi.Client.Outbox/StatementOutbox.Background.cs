@@ -2,6 +2,9 @@ namespace Xapi.Client.Outbox;
 
 public sealed partial class StatementOutbox
 {
+    // Timers cannot run for longer than about 49 days (24 on .NET Framework); the loop waits again after this
+    private static readonly TimeSpan MaxTimerDelay = TimeSpan.FromDays(1);
+
     private TaskCompletionSource<bool> _wake = NewWake();
     private Task? _loop;
 
@@ -68,7 +71,11 @@ public sealed partial class StatementOutbox
             await _flushGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                await FlushCoreAsync(cancellationToken).ConfigureAwait(false);
+                // A manual flush that held the gate may have failed or paused the outbox since the loop checked
+                if (CanSendNow())
+                {
+                    await FlushCoreAsync(cancellationToken).ConfigureAwait(false);
+                }
             }
             finally
             {
@@ -110,7 +117,10 @@ public sealed partial class StatementOutbox
         }
     }
 
-    /// <summary>The time until the next retry, or <see langword="null"/> to wait for a wake signal only.</summary>
+    /// <summary>
+    /// The time until the next retry, at most <see cref="MaxTimerDelay"/>, or <see langword="null"/> to wait for a
+    /// wake signal only.
+    /// </summary>
     private TimeSpan? DelayUntilRetry()
     {
         lock (_stateGate)
@@ -121,7 +131,9 @@ public sealed partial class StatementOutbox
             }
 
             var delay = retryAt - _time.GetUtcNow();
-            return delay > TimeSpan.Zero ? delay : TimeSpan.Zero;
+            return delay <= TimeSpan.Zero ? TimeSpan.Zero
+                : delay < MaxTimerDelay ? delay
+                : MaxTimerDelay;
         }
     }
 

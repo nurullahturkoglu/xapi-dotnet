@@ -139,7 +139,8 @@ internal static class MultipartMixed
 
     private static void ReadHeaders(string text, Dictionary<string, string> headers)
     {
-        string? last = null;
+        string? name = null;
+        var value = new StringBuilder();
         foreach (var rawLine in text.Split('\n'))
         {
             var line = rawLine.TrimEnd('\r');
@@ -149,9 +150,9 @@ internal static class MultipartMixed
             }
 
             // RFC 5322 folding: a line starting with white space continues the previous header
-            if ((line[0] == ' ' || line[0] == '\t') && last is not null)
+            if ((line[0] == ' ' || line[0] == '\t') && name is not null)
             {
-                headers[last] += " " + line.Trim();
+                value.Append(' ').Append(line.Trim());
                 continue;
             }
 
@@ -161,8 +162,19 @@ internal static class MultipartMixed
                 throw new FormatException($"Invalid multipart header line: \"{line}\".");
             }
 
-            last = line.Substring(0, colon).Trim();
-            headers[last] = line.Substring(colon + 1).Trim();
+            StoreHeader();
+            name = line.Substring(0, colon).Trim();
+            value.Clear().Append(line.Substring(colon + 1).Trim());
+        }
+
+        StoreHeader();
+
+        void StoreHeader()
+        {
+            if (name is not null)
+            {
+                headers[name] = value.ToString();
+            }
         }
     }
 
