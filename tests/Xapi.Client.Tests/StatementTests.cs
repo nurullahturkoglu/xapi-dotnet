@@ -144,6 +144,97 @@ public class StatementTests
     }
 
     [Fact]
+    public async Task Save_batch_rejects_as_many_ids_as_sent_when_one_was_not_sent()
+    {
+        var (client, handler) = TestClient.Create();
+        handler.RespondJson($"[\"{Samples.Id(1)}\",\"{Samples.Id(3)}\"]").RespondJson($"[\"{Samples.Id(1)}\",\"{Samples.Id(3)}\"]");
+
+        await Assert.ThrowsAsync<XapiHttpException>(
+            () => client.SaveStatementsAsync([Samples.Statement(Samples.Id(1)), Samples.Statement(Samples.Id(2))], cancellationToken: Ct));
+        await Assert.ThrowsAsync<XapiHttpException>(
+            () => client.SaveStatementsAsync([Samples.Statement(), Samples.Statement(Samples.Id(2))], cancellationToken: Ct));
+    }
+
+    [Fact]
+    public async Task Save_batch_rejects_a_repeated_id_in_place_of_a_missing_one()
+    {
+        var (client, handler) = TestClient.Create();
+        handler.RespondJson($"[\"{Samples.Id(1)}\",\"{Samples.Id(1)}\"]");
+
+        await Assert.ThrowsAsync<XapiHttpException>(
+            () => client.SaveStatementsAsync([Samples.Statement(Samples.Id(1)), Samples.Statement(Samples.Id(2))], cancellationToken: Ct));
+    }
+
+    [Fact]
+    public async Task Save_batch_returns_the_ids_in_the_order_sent_when_the_lrs_reorders_them()
+    {
+        var (client, handler) = TestClient.Create();
+        handler.RespondJson($"[\"{Samples.Id(2)}\",\"{Samples.Id(1)}\"]");
+
+        var ids = await client.SaveStatementsAsync([Samples.Statement(Samples.Id(1)), Samples.Statement(Samples.Id(2))], cancellationToken: Ct);
+
+        Assert.Equal([Samples.Id(1), Samples.Id(2)], ids);
+    }
+
+    [Fact]
+    public async Task Save_batch_accepts_204_when_every_statement_has_its_id()
+    {
+        var (client, handler) = TestClient.Create();
+        handler.Respond(HttpStatusCode.NoContent).Respond(HttpStatusCode.NoContent);
+
+        var ids = await client.SaveStatementsAsync([Samples.Statement(Samples.Id(1)), Samples.Statement(Samples.Id(2))], cancellationToken: Ct);
+
+        Assert.Equal([Samples.Id(1), Samples.Id(2)], ids);
+        await Assert.ThrowsAsync<XapiHttpException>(
+            () => client.SaveStatementsAsync([Samples.Statement(Samples.Id(1)), Samples.Statement()], cancellationToken: Ct));
+    }
+
+    [Theory]
+    [InlineData(200, "<html>Log in</html>", "text/html; charset=utf-8")]
+    [InlineData(200, "\r\n <!DOCTYPE html><html></html>", "text/plain")]
+    [InlineData(200, "Log in to continue", "text/html")]
+    [InlineData(202, null, null)]
+    public async Task Put_response_that_does_not_come_from_the_lrs_is_not_an_acknowledgement(int status, string? body, string? contentType)
+    {
+        var (client, handler) = TestClient.Create();
+        handler.Respond((HttpStatusCode)status, body, contentType!);
+
+        var exception = await Assert.ThrowsAsync<XapiHttpException>(() => client.SaveStatementAsync(Samples.Statement(Samples.Id(1)), cancellationToken: Ct));
+
+        Assert.Equal((HttpStatusCode)status, exception.StatusCode);
+        Assert.Equal(body, exception.ResponseBody);
+    }
+
+    [Theory]
+    [InlineData("PUT")]
+    [InlineData("POST")]
+    public async Task Response_to_a_redirect_that_became_a_get_is_not_an_acknowledgement(string method)
+    {
+        // What HttpClientHandler leaves in RequestMessage after it followed a 302 or 303
+        var (client, handler) = TestClient.Create();
+        handler.Respond(HttpStatusCode.NoContent, configure: r => r.RequestMessage = new HttpRequestMessage(HttpMethod.Get, "https://portal.example.com/login"));
+        Statement[] statements = [Samples.Statement(Samples.Id(1)), Samples.Statement(Samples.Id(2))];
+
+        await Assert.ThrowsAsync<XapiHttpException>(() => method == "PUT"
+            ? client.SaveStatementAsync(statements[0], cancellationToken: Ct)
+            : client.SaveStatementsAsync(statements, cancellationToken: Ct));
+    }
+
+    [Theory]
+    [InlineData(200, null, null)]
+    [InlineData(200, "", "text/html; charset=utf-8")]
+    [InlineData(200, "[\"00000000-0000-4000-8000-000000000001\"]", "application/json")]
+    [InlineData(200, "OK", "text/plain")]
+    [InlineData(201, null, null)]
+    public async Task Put_accepts_other_success_responses_of_an_lrs(int status, string? body, string? contentType)
+    {
+        var (client, handler) = TestClient.Create();
+        handler.Respond((HttpStatusCode)status, body, contentType!);
+
+        Assert.Equal(Samples.Id(1), await client.SaveStatementAsync(Samples.Statement(Samples.Id(1)), cancellationToken: Ct));
+    }
+
+    [Fact]
     public async Task Invalid_statement_is_rejected_before_any_request()
     {
         var (client, handler) = TestClient.Create();
@@ -181,6 +272,20 @@ public class StatementTests
     }
 
     [Fact]
+    public async Task Statement_the_version_cannot_express_is_a_validation_error_with_validation_off()
+    {
+        var (client, handler) = TestClient.Create(XapiVersion.V1_0_3, o => o.ValidateBeforeSend = false);
+        var twoOnly = Samples.Statement() with { Context = new Context { ContextAgents = [new ContextAgent(Samples.Learner)] } };
+
+        var single = await Assert.ThrowsAsync<XapiValidationException>(() => client.SaveStatementAsync(twoOnly, cancellationToken: Ct));
+        var batch = await Assert.ThrowsAsync<XapiValidationException>(() => client.SaveStatementsAsync([Samples.Statement(), twoOnly], cancellationToken: Ct));
+
+        Assert.Equal((XapiErrorCodes.ContextVersion, "$.context.contextAgents"), (Assert.Single(single.Errors).Code, single.Errors[0].Path));
+        Assert.Equal("$[1].context.contextAgents", Assert.Single(batch.Errors).Path);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
     public async Task Get_statement_sends_only_statementId_for_exact_format_and_reads_leniently()
     {
         var (client, handler) = TestClient.Create();
@@ -208,6 +313,17 @@ public class StatementTests
         await client.GetStatementAsync(Samples.Id(5), format, cancellationToken: Ct);
 
         Assert.Equal(expected, handler.Single.Query("format"));
+    }
+
+    [Fact]
+    public async Task Get_statement_rejects_a_statement_with_another_id()
+    {
+        var (client, handler) = TestClient.Create();
+        handler.RespondJson(Samples.StoredJson(Samples.Id(6), XapiVersion.V2_0_0));
+
+        var exception = await Assert.ThrowsAsync<XapiHttpException>(() => client.GetStatementAsync(Samples.Id(5), cancellationToken: Ct));
+
+        Assert.Contains(Samples.Id(6).ToString(), exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]

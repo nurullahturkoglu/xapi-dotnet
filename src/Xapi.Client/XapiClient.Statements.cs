@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using Xapi.Client.Internal;
 using Xapi.Json;
@@ -55,20 +56,10 @@ public partial class XapiClient
             ThrowIfInvalid(statements, attachments, version, batch: true);
         }
 
-        var content = CreateStatementsContent(JsonBytes.From(XapiJson.SerializeStatements(statements, version)), attachments);
+        var content = CreateStatementsContent(Serialize(statements, version, batch: true), attachments);
         using var response = await SendAsync(HttpMethod.Post, StatementsResource, null, content, null, version, cancellationToken).ConfigureAwait(false);
         await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
-        var ids = await ReadIdsAsync(response, cancellationToken).ConfigureAwait(false);
-        if (ids.Count != statements.Count)
-        {
-            // Some LRSs (lrsql among them) leave out the ids of Statements they already had, for example when a
-            // batch is sent again after a lost response. When every Statement carries its id, those ids are the answer.
-            var sent = statements.Select(s => s.Id).ToList();
-            ids = sent.TrueForAll(id => id is not null) && ids.All(id => sent.Contains(id))
-                ? sent.ConvertAll(id => id!.Value)
-                : throw Unusable(response, null, $"returned {ids.Count} Statement ids for {statements.Count} Statements");
-        }
-
+        var ids = await ReadBatchIdsAsync(response, statements, cancellationToken).ConfigureAwait(false);
         _metrics.StatementsSent(statements.Count, version);
         return ids;
     }
@@ -135,12 +126,13 @@ public partial class XapiClient
             ThrowIfInvalid([statement], attachments, version, batch: false);
         }
 
-        var content = CreateStatementsContent(JsonBytes.From(XapiJson.SerializeStatement(statement, version)), attachments);
+        var content = CreateStatementsContent(Serialize([statement], version, batch: false), attachments);
         if (statement.Id is { } id)
         {
             var query = new QueryBuilder().Add("statementId", id);
             using var putResponse = await SendAsync(HttpMethod.Put, StatementsResource, query, content, null, version, cancellationToken).ConfigureAwait(false);
             await EnsureSuccessAsync(putResponse, cancellationToken).ConfigureAwait(false);
+            await EnsureAcknowledgedAsync(putResponse, cancellationToken).ConfigureAwait(false);
             _metrics.StatementsSent(1, version);
             return id;
         }
@@ -223,7 +215,10 @@ public partial class XapiClient
 
         await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
         var (json, _) = await ReadStatementBodyAsync(response, cancellationToken).ConfigureAwait(false);
-        return ParsedOrThrow(XapiJson.ParseStatement(json, version, XapiReadMode.Lenient), response, json, "a Statement");
+        var statement = ParsedOrThrow(XapiJson.ParseStatement(json, version, XapiReadMode.Lenient), response, json, "a Statement");
+        return statement.Id is null || statement.Id == id
+            ? statement
+            : throw Unusable(response, json, $"returned the Statement {statement.Id} for the id {id}");
     }
 
     private Uri ResolveMore(Uri more)
@@ -268,9 +263,27 @@ public partial class XapiClient
         return content;
     }
 
+    private static byte[] Serialize(IReadOnlyList<Statement> statements, XapiVersion version, bool batch)
+    {
+        try
+        {
+            return JsonBytes.From(batch ? XapiJson.SerializeStatements(statements, version) : XapiJson.SerializeStatement(statements[0], version));
+        }
+        catch (InvalidOperationException) when (VersionErrors() is { Count: > 0 } errors)
+        {
+            // Reached with ValidateBeforeSend off: the version has no JSON for the Statement, so it cannot be sent
+            throw new XapiValidationException(errors);
+        }
+
+        List<XapiError> VersionErrors() => [.. Validate(statements, version, batch).Where(e => e.Code == XapiErrorCodes.ContextVersion)];
+    }
+
+    private static IReadOnlyList<XapiError> Validate(IReadOnlyList<Statement> statements, XapiVersion version, bool batch) =>
+        batch ? StatementValidator.ValidateBatch(statements, version) : StatementValidator.Validate(statements[0], version);
+
     private static void ThrowIfInvalid(IReadOnlyList<Statement> statements, IReadOnlyList<AttachmentPayload>? attachments, XapiVersion version, bool batch)
     {
-        var errors = new List<XapiError>(batch ? StatementValidator.ValidateBatch(statements, version) : StatementValidator.Validate(statements[0], version));
+        var errors = new List<XapiError>(Validate(statements, version, batch));
 
         // IEEE 9274.1.1, 4.1.3: the LRS rejects Attachments that have neither a fileUrl nor a matching part
         var available = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -322,6 +335,56 @@ public partial class XapiClient
         }
     }
 
+    /// <summary>Throws when a successful PUT response shows that something other than the LRS answered.</summary>
+    /// <remarks>
+    /// IEEE 9274.1.1, 4.1.6.1: the LRS answers 204. Some answer 200, so anything that cannot be a login page or a
+    /// gateway's reply is accepted.
+    /// </remarks>
+    private static async Task EnsureAcknowledgedAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        var body = await ReadBytesAsync(response, cancellationToken).ConfigureAwait(false);
+        var problem = WasRedirectedToGet(response) ? "this is where a redirect of the PUT led, not its result"
+            : response.StatusCode == HttpStatusCode.Accepted ? "202 does not say that the Statement was stored"
+            : IsHtml(response, body) ? "the body is an HTML page"
+            : null;
+        if (problem is not null)
+        {
+            throw Unusable(response, body, problem);
+        }
+    }
+
+    // After a 302 or 303, HttpClientHandler changes the method of the request message it was given
+    private static bool WasRedirectedToGet(HttpResponseMessage response) => response.RequestMessage?.Method == HttpMethod.Get;
+
+    // An empty body is not a page, whatever its Content-Type: some servers add text/html to every response
+    private static bool IsHtml(HttpResponseMessage response, byte[] body) =>
+        body.Length > 0
+        && (ContentTypeOf(response)?.MediaType?.ToUpperInvariant() is "TEXT/HTML" or "APPLICATION/XHTML+XML"
+            || Encoding.UTF8.GetString(body).TrimStart('\uFEFF', ' ', '\t', '\r', '\n').FirstOrDefault() == '<');
+
+    private static async Task<IReadOnlyList<Guid>> ReadBatchIdsAsync(HttpResponseMessage response, IReadOnlyList<Statement> statements, CancellationToken cancellationToken)
+    {
+        var given = statements.Select(s => s.Id).ToList();
+        var sent = given.TrueForAll(id => id is not null) ? given.ConvertAll(id => id!.Value) : null;
+        if (sent is not null && response.StatusCode == HttpStatusCode.NoContent && !WasRedirectedToGet(response))
+        {
+            return sent;
+        }
+
+        var ids = await ReadIdsAsync(response, cancellationToken).ConfigureAwait(false);
+        if (ids.Count == given.Count && !given.Where((id, i) => id is not null && id != ids[i]).Any())
+        {
+            return ids;
+        }
+
+        // Some LRSs (lrsql among them) leave out the ids of Statements they already had, for example when a
+        // batch is sent again after a lost response. When every Statement carries its id, those ids are the answer.
+        var returned = new HashSet<Guid>(ids);
+        return sent is not null && returned.Count == ids.Count && returned.IsSubsetOf(sent)
+            ? sent
+            : throw Unusable(response, null, $"returned {ids.Count} Statement ids for {statements.Count} Statements, and they do not match");
+    }
+
     private static async Task<IReadOnlyList<Guid>> ReadIdsAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {
         var values = await ReadStringArrayAsync(response, cancellationToken).ConfigureAwait(false);
@@ -369,11 +432,28 @@ public partial class XapiClient
             throw Unusable(response, json, "the body is not JSON", exception);
         }
 
+        EnsureReferenced(response, json, statements, attachments);
         return new StatementResult(statements, more)
         {
             ConsistentThrough = ReadConsistentThrough(response),
             Attachments = attachments,
         };
+    }
+
+    private static void EnsureReferenced(HttpResponseMessage response, byte[] json, IEnumerable<Statement> statements, XapiList<AttachmentPayload> payloads)
+    {
+        if (payloads.IsEmpty)
+        {
+            return;
+        }
+
+        var referenced = new HashSet<string>(
+            statements.SelectMany(s => s.Object is SubStatement subStatement ? s.Attachments.Concat(subStatement.Attachments) : s.Attachments).Select(a => a.Sha2),
+            StringComparer.OrdinalIgnoreCase);
+        if (payloads.FirstOrDefault(p => !referenced.Contains(p.Sha2)) is { } stray)
+        {
+            throw Unusable(response, json, $"no Attachment of the returned Statements has the SHA-2 {stray.Sha2} of the attachment data in it");
+        }
     }
 
     /// <summary>Returns the Statement JSON and, for a <c>multipart/mixed</c> response, the attachment parts.</summary>

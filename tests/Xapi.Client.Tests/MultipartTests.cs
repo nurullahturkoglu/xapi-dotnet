@@ -191,6 +191,38 @@ public class MultipartTests
     }
 
     [Fact]
+    public async Task Multipart_response_with_data_of_no_returned_attachment_is_rejected()
+    {
+        var (client, handler) = TestClient.Create();
+        var expected = AttachmentPayload.Create("abc"u8.ToArray(), "text/plain");
+        var statement = Samples.Statement(Samples.Id(1)) with { Attachments = [expected.ToAttachment(UsageType, Display)] };
+        RespondMultipart(handler, statement, AttachmentPayload.Create("xyz"u8.ToArray(), "text/plain"));
+
+        var exception = await Assert.ThrowsAsync<XapiHttpException>(() => client.QueryStatementsAsync(new StatementQuery { Attachments = true }, cancellationToken: Ct));
+
+        Assert.Contains("no Attachment", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Multipart_response_may_leave_out_data_and_hold_data_of_a_sub_statement()
+    {
+        var (client, handler) = TestClient.Create();
+        var missing = AttachmentPayload.Create("abc"u8.ToArray(), "text/plain");
+        var nested = AttachmentPayload.Create("xyz"u8.ToArray(), "text/plain");
+        var nestedAttachment = nested.ToAttachment(UsageType, Display) with { Sha2 = nested.Sha2.ToUpperInvariant() };
+        var statement = new Statement(Samples.Learner, Verbs.Attempted, new SubStatement(Samples.Learner, Verbs.Experienced, new Activity(Samples.ActivityId)) { Attachments = [nestedAttachment] })
+        {
+            Id = Samples.Id(1),
+            Attachments = [missing.ToAttachment(UsageType, Display)],
+        };
+        RespondMultipart(handler, statement, nested);
+
+        var result = await client.QueryStatementsAsync(new StatementQuery { Attachments = true }, cancellationToken: Ct);
+
+        Assert.Equal([nested], result.Attachments);
+    }
+
+    [Fact]
     public void Reads_the_example_of_the_specification()
     {
         // xAPI 1.0.3, "Multipart/Mixed" example, with a preamble and a boundary that needs quoting
@@ -222,6 +254,28 @@ public class MultipartTests
         Assert.Equal("text/plain; charset=utf-8", parts[1].Header("Content-Type"));
     }
 
+#if NET
+    [Fact]
+    public void Reading_a_folded_header_takes_memory_in_proportion_to_its_length()
+    {
+        var small = Allocated(1_000);
+        var large = Allocated(8_000);
+
+        Assert.InRange(large / (double)small, 4, 16);
+
+        static long Allocated(int lines)
+        {
+            var header = string.Concat(Enumerable.Repeat("\r\n x", lines));
+            var body = Encoding.ASCII.GetBytes($"--b\r\nX-Folded: x{header}\r\n\r\n\r\n--b--");
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var part = Assert.Single(MultipartMixed.Read(body, "b"));
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Equal((2 * lines) + 1, part.Header("X-Folded")!.Length);
+            return allocated;
+        }
+    }
+#endif
+
     [Theory]
     [InlineData("no boundary here")]
     [InlineData("--b\r\nContent-Type: application/json\r\n\r\n{}")]
@@ -240,5 +294,12 @@ public class MultipartTests
         Assert.Equal(a, b);
         Assert.Equal(a.GetHashCode(), b.GetHashCode());
         Assert.NotEqual(a, b with { Content = new byte[] { 1 } });
+    }
+
+    private static void RespondMultipart(FakeHandler handler, Statement statement, AttachmentPayload payload)
+    {
+        var json = $"{{\"statements\":[{XapiJson.SerializeStatement(statement, XapiVersion.V2_0_0)}]}}";
+        var body = MultipartMixed.Write("b", Encoding.UTF8.GetBytes(json), [payload]);
+        handler.Respond(_ => FakeHandler.Response(HttpStatusCode.OK, body, "multipart/mixed; boundary=b"));
     }
 }
