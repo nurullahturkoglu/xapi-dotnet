@@ -364,6 +364,21 @@ public partial class AttachmentTests(LrsHosts hosts)
         Assert.Equal(0, queries.Queries.Count(ReadsAttachmentData));
     }
 
+    // The ADL conformance suite sends an image as hex with the size of the file and expects 200
+    [Theory]
+    [MemberData(nameof(TestDatabases.All), MemberType = typeof(TestDatabases))]
+    public async Task An_attachment_length_that_differs_from_the_data_is_accepted(TestDatabase database)
+    {
+        var client = (await hosts.SharedAsync(database)).Client();
+        var part = new Part("abc"u8.ToArray());
+        var attachment = Attachment(part);
+        attachment["length"] = 999;
+
+        using var response = await client.PostMultipartAsync(Statement().WithAttachments(attachment), part);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
     // A query that reads the content column of the attachment data table (not content_type)
     private static bool ReadsAttachmentData(string sql) =>
         sql.Contains("xapi_attachment_content", StringComparison.Ordinal) && ContentColumn().IsMatch(sql);

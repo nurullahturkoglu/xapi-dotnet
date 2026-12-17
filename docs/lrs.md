@@ -27,9 +27,11 @@ Other paths under the prefix answer 404, and other methods 405 with an `Allow` h
 Statement Resource also sends `X-Experience-API-Consistent-Through`.
 
 Statements with attachment data are accepted as `multipart/mixed`. Each part is matched to its Attachment
-object by SHA-2, and missing, extra or mismatching parts get 400. Attachment data is stored once per SHA-2,
-and `attachments=true` on a GET returns it with the statements. Signed statements are checked as IEEE
-9274.1.1, 4.2.6 requires; [signatures.md](signatures.md) describes the checks.
+object by SHA-2, and missing, extra or mismatching parts get 400. The `length` of an Attachment object is stored
+as sent, also when the part has another size: the ADL conformance suite requires such a statement to be accepted.
+Attachment data is stored once per SHA-2, and `attachments=true` on a GET returns it with the statements.
+Signed statements are checked as IEEE 9274.1.1, 4.2.6 requires; [signatures.md](signatures.md) describes the
+checks.
 
 The LRS passes all tests of the ADL LRS Conformance Test Suite at commit `5bc232d`, for xAPI 1.0.3 and 2.0.0,
 on SQLite and PostgreSQL; see [conformance.md](conformance.md).
