@@ -48,7 +48,7 @@ Console.WriteLine($"The LRS stored statement {id}");
 `Endpoint` is the base address of the LRS; resource names such as `statements` are appended to it. No xAPI
 version is set, so before its first request the client reads the LRS's About resource and uses 2.0.0 if the
 LRS supports it, otherwise 1.0.3. The statement is validated against the rules of that version before it is
-sent, and an invalid one throws `XapiValidationException` without a request.
+sent, and an invalid one throws `XapiValidationException` and is not sent.
 
 Reading it back:
 

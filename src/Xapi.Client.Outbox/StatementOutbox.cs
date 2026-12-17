@@ -19,7 +19,8 @@ namespace Xapi.Client.Outbox;
 /// are retried with exponential backoff and jitter, honouring <c>Retry-After</c>. A 400 for a batch splits it in
 /// halves until the invalid Statement is found; only that one becomes a dead letter. A 409 is resolved by fetching
 /// the stored Statement and comparing it with <see cref="StatementEquivalence"/>. A 413 halves the batch size.
-/// 401, 403 and responses that mean the endpoint is wrong pause the outbox; nothing is dead-lettered.
+/// 401, 403 and responses that mean the endpoint is wrong pause the outbox; nothing is dead-lettered. A refused xAPI
+/// version is negotiated once more before the outbox pauses.
 /// </para>
 /// <para>
 /// All members are thread-safe. One flush runs at a time; Statements can be enqueued while it runs. Events are

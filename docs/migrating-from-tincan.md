@@ -212,7 +212,7 @@ var bookmark = document is null ? null : Encoding.UTF8.GetString(document.Conten
 
 **Statements are validated before they are sent.** TinCan.NET sends whatever it is given and leaves the LRS
 to reject it. `XapiClient` checks each statement against the rules of the xAPI version in use and throws
-`XapiValidationException` without a request. Set `ValidateBeforeSend = false` to turn this off.
+`XapiValidationException` instead of sending an invalid one. Set `ValidateBeforeSend = false` to turn this off.
 
 **The `version` property is no longer added.** TinCan.NET writes the client's configured version (`1.0.3`)
 into every statement it serializes, whatever the statement's own `version` is. xapi-dotnet writes

@@ -149,7 +149,7 @@ internal static class ClientSnippets
         }
         catch (XapiValidationException exception)
         {
-            // Nothing was sent: the statement breaks a rule of the xAPI version in use
+            // The statement was not sent: it breaks a rule of the xAPI version in use
             foreach (var error in exception.Errors)
             {
                 Console.WriteLine($"{error.Path}: {error.Message} ({error.Code})");

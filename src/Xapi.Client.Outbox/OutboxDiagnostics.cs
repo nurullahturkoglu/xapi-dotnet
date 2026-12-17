@@ -3,8 +3,10 @@ namespace Xapi.Client.Outbox;
 /// <summary>
 /// The names of the outbox's metrics. They are reported on the client's meter,
 /// <see cref="XapiClientDiagnostics.MeterName"/> (<c>Xapi.Client</c>), next to
-/// <see cref="XapiClientDiagnostics.StatementsSent"/>, which counts what the outbox delivers. The names are part of
-/// the public contract: they change only in a major release.
+/// <see cref="XapiClientDiagnostics.StatementsSent"/>, which counts the Statements of successful save requests. A
+/// Statement delivered through a 409, because the LRS already had it, is not in that counter; for delivery totals use
+/// <see cref="StatementOutbox.Delivered"/> or <see cref="OutboxFlushResult.Delivered"/>. The names are part of the
+/// public contract: they change only in a major release.
 /// </summary>
 /// <remarks>docs/outbox.md lists the tags of each instrument.</remarks>
 public static class OutboxDiagnostics
