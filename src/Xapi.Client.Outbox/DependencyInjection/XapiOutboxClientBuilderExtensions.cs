@@ -46,6 +46,7 @@ public static class XapiOutboxClientBuilderExtensions
     /// <param name="directory">The directory of the <see cref="FileOutboxStore"/>; used by this application only.</param>
     /// <param name="configure">Changes the <see cref="OutboxOptions"/>, if needed.</param>
     /// <returns>The builder.</returns>
+    /// <exception cref="InvalidOperationException">The service collection already has an outbox.</exception>
     public static IXapiClientBuilder AddOutbox(this IXapiClientBuilder builder, string directory, Action<OutboxOptions>? configure = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(directory);
@@ -64,12 +65,21 @@ public static class XapiOutboxClientBuilderExtensions
     /// <param name="storeFactory">Creates the store, once.</param>
     /// <param name="configure">Changes the <see cref="OutboxOptions"/>, if needed.</param>
     /// <returns>The builder.</returns>
+    /// <exception cref="InvalidOperationException">The service collection already has an outbox.</exception>
     public static IXapiClientBuilder AddOutbox(this IXapiClientBuilder builder, Func<IServiceProvider, OutboxStore> storeFactory, Action<OutboxOptions>? configure = null)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(storeFactory);
 
         var services = builder.Services;
+        if (services.Any(d => d.ImplementationType == typeof(StatementOutboxService)))
+        {
+            throw new InvalidOperationException(
+                "AddOutbox was already called on this service collection, and the second store would not be used. " +
+                "To change the options, call services.Configure<OutboxOptions>(...). " +
+                "For a second LRS, create the outbox yourself with new StatementOutbox(client, store) and run it with RunAsync.");
+        }
+
         var options = services.AddOptions<OutboxOptions>();
         if (configure is not null)
         {

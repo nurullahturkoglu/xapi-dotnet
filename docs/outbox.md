@@ -48,6 +48,10 @@ the outbox is first resolved, at the latest when the host starts. To open it asy
 the store from `await FileOutboxStore.OpenAsync(directory)` to the overload that takes a factory:
 `.AddOutbox(_ => store)`.
 
+A service collection holds one outbox, so a second `AddOutbox` call throws `InvalidOperationException`. To
+change its options later, use `services.Configure<OutboxOptions>(...)`. For a second LRS, create the outbox
+with `new StatementOutbox(client, store)` as above.
+
 ## Delivery guarantees
 
 Delivery is **at least once**. A statement leaves the store only after the LRS has answered for it, so a

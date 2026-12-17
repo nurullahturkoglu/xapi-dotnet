@@ -24,8 +24,7 @@ public sealed class AddOutboxTests : IDisposable
                 o.Endpoint = new Uri(Harness.Endpoint);
                 o.Version = XapiVersion.V2_0_0;
             })
-            .AddOutbox(_directory.Path, o => o.BatchSize = 7)
-            .AddOutbox(_directory.Path);
+            .AddOutbox(_directory.Path, o => o.BatchSize = 7);
         builder.HttpClient.ConfigurePrimaryHttpMessageHandler(() => lrs);
 
         await using (var provider = services.BuildServiceProvider())
@@ -44,6 +43,19 @@ public sealed class AddOutboxTests : IDisposable
         // Disposing the provider released the store's directory lock
         using var reopened = await FileOutboxStore.OpenAsync(_directory.Path, Ct);
         Assert.Equal(0, await reopened.GetPendingCountAsync(Ct));
+    }
+
+    [Fact]
+    public void Second_outbox_is_refused()
+    {
+        var services = new ServiceCollection();
+        var builder = services.AddXapiClient(o => o.Endpoint = new Uri(Harness.Endpoint)).AddOutbox(_ => new InMemoryOutboxStore());
+        var count = services.Count;
+
+        var exception = Assert.Throws<InvalidOperationException>(() => builder.AddOutbox(_directory.Path));
+
+        Assert.Contains("OutboxOptions", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(count, services.Count);
     }
 
     [Fact]

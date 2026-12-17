@@ -76,6 +76,11 @@ On net10.0, `AddXapiClient` registers `XapiClient` as the typed client of a name
 (`XapiClientServiceCollectionExtensions.HttpClientName`, "Xapi.Client") from `IHttpClientFactory`. The
 client is transient, as typed clients are; the negotiated version is shared by every instance.
 
+A service collection holds one client, so a second `AddXapiClient` call throws `InvalidOperationException`. To
+change the options of a registered client, for example in an integration test, use
+`services.Configure<XapiClientOptions>(...)`. For a second LRS, create the client with `new XapiClient(...)`
+and register it yourself, for example as a keyed service.
+
 The client does not retry. To retry transient failures, add a resilience handler from
 `Microsoft.Extensions.Http.Resilience` to the `HttpClient` that `AddXapiClient` returns:
 

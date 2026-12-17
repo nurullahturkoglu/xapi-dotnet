@@ -44,10 +44,21 @@ public static class XapiClientServiceCollectionExtensions
     /// <param name="services">The service collection.</param>
     /// <param name="configure">Sets <see cref="XapiClientOptions.Endpoint"/>, credentials and the other options.</param>
     /// <returns>A builder that exposes the <see cref="IHttpClientBuilder"/>.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// The service collection already has a client. To change its options, for example in tests, use
+    /// <c>services.Configure&lt;XapiClientOptions&gt;(...)</c>.
+    /// </exception>
     public static IXapiClientBuilder AddXapiClient(this IServiceCollection services, Action<XapiClientOptions> configure)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configure);
+        if (services.Any(d => d.ServiceType == typeof(VersionNegotiation)))
+        {
+            throw new InvalidOperationException(
+                "AddXapiClient was already called on this service collection, and both calls would configure the same client. " +
+                "To change its options, call services.Configure<XapiClientOptions>(...). " +
+                "For a second LRS, create the client yourself with new XapiClient(httpClient, options), for example in a keyed service.");
+        }
 
         services.AddOptions<XapiClientOptions>().Configure(configure);
         services.AddSingleton(static _ => new VersionNegotiation());

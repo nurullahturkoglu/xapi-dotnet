@@ -43,6 +43,32 @@ public class AddXapiClientTests
     }
 
     [Fact]
+    public void Second_client_is_refused()
+    {
+        var services = new ServiceCollection();
+        services.AddXapiClient(o => o.Endpoint = new Uri(TestClient.Endpoint));
+        var count = services.Count;
+
+        var exception = Assert.Throws<InvalidOperationException>(() => services.AddXapiClient(o => o.Endpoint = new Uri("https://other.example.com/xapi/")));
+
+        Assert.Contains("Configure<XapiClientOptions>", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(count, services.Count);
+    }
+
+    [Fact]
+    public async Task Options_can_be_overridden_after_the_registration()
+    {
+        var handler = new FakeHandler();
+        handler.Respond(HttpStatusCode.NotFound);
+        using var provider = Build(handler, o => o.Version = XapiVersion.V2_0_0, xapi =>
+            xapi.Services.Configure<XapiClientOptions>(o => o.Endpoint = new Uri("https://test.example.com/xapi/")));
+
+        await provider.GetRequiredService<XapiClient>().GetActivityAsync(Samples.ActivityId, cancellationToken: Ct);
+
+        Assert.Equal("https://test.example.com/xapi/activities", handler.Single.Path);
+    }
+
+    [Fact]
     public async Task Negotiated_version_is_shared_by_every_resolved_client()
     {
         var handler = new FakeHandler();
