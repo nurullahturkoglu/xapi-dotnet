@@ -44,4 +44,18 @@ public interface IDocumentStore
     /// <param name="cancellationToken">A token to cancel the operation.</param>
     /// <returns>A task that completes when the documents are deleted.</returns>
     Task DeleteAllAsync(DocumentScope scope, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Deletes every document of a scope if <paramref name="decide"/> returns <see langword="true"/> for the
+    /// documents in it, atomically: a document that is created or changed after they were listed is not deleted
+    /// unseen. This is what makes a conditional DELETE of a collection safe (IEEE 9274.1.1, 4.1.4).
+    /// </summary>
+    /// <param name="scope">The scope. For state, a scope without a registration covers every registration.</param>
+    /// <param name="decide">
+    /// Called with the documents <see cref="ListAsync"/> returns for the scope. It may be called more than once
+    /// when the store retries after a concurrent write, so it must not have side effects.
+    /// </param>
+    /// <param name="cancellationToken">A token to cancel the operation.</param>
+    /// <returns>Whether the documents were deleted.</returns>
+    Task<bool> DeleteAllAsync(DocumentScope scope, Func<IReadOnlyList<DocumentSummary>, bool> decide, CancellationToken cancellationToken = default);
 }

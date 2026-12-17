@@ -3,6 +3,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.DependencyInjection;
+using Xapi.Lrs.Storage;
 using Xapi.Lrs.Tests.Infrastructure;
 using static Xapi.Lrs.Tests.Infrastructure.LrsApp;
 using static Xapi.Lrs.Tests.Infrastructure.QueryApi;
@@ -571,4 +572,160 @@ public class StatementQueryTests(LrsHosts hosts)
 
     private static DateTimeOffset TruncateToSeconds(DateTimeOffset value) =>
         new(value.Ticks - (value.Ticks % TimeSpan.TicksPerSecond), value.Offset);
+
+    // A 2.0 request may carry a statement that says version 1.0.3 and still use 2.0 properties
+    [Theory]
+    [MemberData(nameof(TestDatabases.All), MemberType = typeof(TestDatabases))]
+    public async Task Every_format_returns_a_1_0_3_statement_with_2_0_properties(TestDatabase database)
+    {
+        var client = (await hosts.SharedAsync(database)).Client();
+        var verb = NewIri("verbs");
+        var statement = Statement(verb: verb);
+        statement["version"] = "1.0.3";
+        statement["context"] = new JsonObject
+        {
+            ["contextAgents"] = new JsonArray(new JsonObject { ["objectType"] = "contextAgent", ["agent"] = new JsonObject { ["mbox"] = "mailto:a@example.org" } }),
+        };
+        var id = (await client.PutAllAsync(statement))[0];
+
+        foreach (var format in new[] { "exact", "ids", "canonical" })
+        {
+            var page = Single(await client.QueryAsync(Query(("verb", verb), ("format", format))), id);
+            using var response = await client.GetStatementsAsync($"statementId={id}&format={format}");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var single = await ReadObjectAsync(response);
+
+            Assert.Equal("1.0.3", page["version"]!.GetValue<string>());
+            Assert.Single(page["context"]!["contextAgents"]!.AsArray());
+            Assert.Equal(page.ToJsonString(), single.ToJsonString());
+        }
+    }
+
+    // On SQLite the StatementRefs are counted before the page is read (StatementRefMatchesAsync)
+    [Fact]
+    public async Task A_batch_stored_between_counting_the_StatementRefs_and_reading_the_page_is_returned_whole()
+    {
+        var pause = new CommandPause(sql => sql.Contains("COUNT(*)", StringComparison.Ordinal) && sql.Contains("xapi_statement_ref", StringComparison.Ordinal), afterwards: true);
+        var app = await hosts.CreateAsync(TestDatabase.Sqlite, services => Interception.Add(services, pause));
+        var client = app.Client();
+        var verb = NewIri("verbs");
+        var target = Guid.NewGuid();
+        var reference = Guid.NewGuid();
+
+        pause.Arm();
+        var query = client.QueryAsync(Query(("verb", verb)));
+        await pause.Reached;
+        using (var post = await client.PostStatementsAsync(new JsonArray(Statement(target, verb: verb), Referencing(target, reference))))
+        {
+            Assert.Equal(HttpStatusCode.OK, post.StatusCode);
+        }
+
+        pause.Resume();
+
+        Assert.Equal([reference, target], Ids(await query));
+    }
+
+    [Theory]
+    [InlineData("ids")]
+    [InlineData("canonical")]
+    public async Task Head_does_not_render_a_transformed_format(string format)
+    {
+        var store = new CorruptStatementStore();
+        var client = (await hosts.CreateAsync(TestDatabase.Sqlite, services => services.AddSingleton<IStatementStore>(store))).Client();
+
+        foreach (var query in new[] { $"format={format}", $"format={format}&attachments=true", $"statementId={CorruptStatementStore.ReadableId}&format={format}" })
+        {
+            using var head = await client.SendAsync(new HttpRequestMessage(HttpMethod.Head, "/xapi/statements?" + query), TestContext.Current.CancellationToken);
+
+            Assert.Equal(HttpStatusCode.OK, head.StatusCode);
+            Assert.Equal(query.Contains("attachments", StringComparison.Ordinal) ? "multipart/mixed" : "application/json", head.Content.Headers.ContentType?.MediaType);
+            Assert.Equal(CorruptStatementStore.Stored, head.Content.Headers.LastModified);
+            Assert.Null(Header(head, "Content-Length"));
+        }
+
+        Assert.Equal(0, store.ActivityReads);
+    }
+
+    [Theory]
+    [InlineData("ids")]
+    [InlineData("canonical")]
+    [InlineData("ids&attachments=true")]
+    public async Task A_page_with_a_statement_that_cannot_be_rendered_is_a_500_and_not_half_a_page(string format)
+    {
+        var client = (await hosts.CreateAsync(TestDatabase.Sqlite, services => services.AddSingleton<IStatementStore>(new CorruptStatementStore()))).Client();
+
+        using var response = await client.GetStatementsAsync("format=" + format);
+
+        Assert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(500, (await ReadObjectAsync(response))["status"]!.GetValue<int>());
+    }
+
+    [Theory]
+    [InlineData("exact")]
+    [InlineData("ids")]
+    [InlineData("canonical")]
+    public async Task Large_pages_are_written_whole_with_their_length(string format)
+    {
+        var client = (await hosts.SharedAsync(TestDatabase.Sqlite)).Client();
+        var verb = NewIri("verbs");
+        var statements = Enumerable.Range(0, 12).Select(_ => Statement(Guid.NewGuid(), verb: verb)).ToList();
+        foreach (var statement in statements)
+        {
+            statement["result"] = new JsonObject { ["response"] = new string('ü', 20_000) };
+        }
+
+        using (var post = await client.PostStatementsAsync(new JsonArray([.. statements])))
+        {
+            Assert.Equal(HttpStatusCode.OK, post.StatusCode);
+        }
+
+        foreach (var attachments in new[] { "false", "true" })
+        {
+            using var response = await client.GetStatementsAsync(Query(("verb", verb), ("format", format), ("attachments", attachments), ("limit", "11")));
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var body = await response.Content.ReadAsByteArrayAsync(TestContext.Current.CancellationToken);
+            Assert.Equal(body.Length, response.Content.Headers.ContentLength);
+            var result = attachments == "true"
+                ? MultipartApi.JsonOf(Assert.Single(await MultipartApi.ReadPartsAsync(response))).AsObject()
+                : JsonNode.Parse(body)!.AsObject();
+
+            Assert.Equal(statements.Select(s => s["id"]!.GetValue<string>()).Reverse().Take(11), Ids(result).Select(i => i.ToString()));
+            Assert.NotEmpty(More(result));
+        }
+    }
+
+    // Holds one readable statement and one whose JSON is not a statement
+    private sealed class CorruptStatementStore : IStatementStore
+    {
+        public static readonly Guid ReadableId = Guid.NewGuid();
+
+        public static readonly DateTimeOffset Stored = new(2026, 10, 17, 10, 0, 0, TimeSpan.Zero);
+
+        public int ActivityReads { get; private set; }
+
+        private static StoredStatement Readable { get; } = New(ReadableId, Statement(ReadableId).ToJsonString());
+
+        public Task<StoredStatement?> GetAsync(Guid statementId, CancellationToken cancellationToken = default) => Task.FromResult<StoredStatement?>(Readable);
+
+        public Task<StatementPage> QueryAsync(StatementFilter filter, CancellationToken cancellationToken = default) =>
+            Task.FromResult(new StatementPage([Readable, New(Guid.NewGuid(), "{}")], null));
+
+        public Task<IReadOnlyDictionary<Iri, Activity>> GetActivitiesAsync(IReadOnlyCollection<Iri> activityIds, CancellationToken cancellationToken = default)
+        {
+            ActivityReads++;
+            return Task.FromResult<IReadOnlyDictionary<Iri, Activity>>(new Dictionary<Iri, Activity>());
+        }
+
+        public Task<IReadOnlyList<AttachmentSummary>> GetAttachmentSummariesAsync(IReadOnlyCollection<Guid> statementIds, CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AttachmentSummary>>([]);
+
+        public Task<StatementStoreResult> StoreAsync(IReadOnlyList<StatementRecord> statements, bool updateDefinitions, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<Person> GetPersonAsync(Agent agent, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        public Task<AttachmentContent?> GetAttachmentContentAsync(string sha2, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+
+        private static StoredStatement New(Guid id, string json) => new(id, Stored, "2.0.0", isVoided: false, authorityKey: null, Encoding.UTF8.GetBytes(json));
+    }
 }

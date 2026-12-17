@@ -10,8 +10,6 @@ internal sealed partial class EfDocumentStore(
     TimeProvider time,
     ILogger<EfDocumentStore> logger) : IDocumentStore
 {
-    private const int MaxAttempts = 8;
-
     public async Task<StoredDocument?> GetAsync(DocumentScope scope, string id, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(scope);
@@ -30,21 +28,26 @@ internal sealed partial class EfDocumentStore(
         var context = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         await using (context.ConfigureAwait(false))
         {
-            var rows = await Scoped(context, scope)
-                .Select(d => new { d.DocumentId, d.Updated })
-                .ToListAsync(cancellationToken)
-                .ConfigureAwait(false);
-
-            // The since filter runs here: SQLite stores DateTimeOffset as text, which EF Core cannot compare in
-            // SQL, and a scope holds few documents. A state id can occur once per registration.
-            return [.. rows
-                .Where(r => since is not { } after || r.Updated > after)
-                .GroupBy(r => r.DocumentId, StringComparer.Ordinal)
-                .Select(g => new DocumentSummary(g.Key, g.Max(r => r.Updated)))];
+            return await ListAsync(context, scope, since, cancellationToken).ConfigureAwait(false);
         }
     }
 
-    public async Task<StoredDocument?> ChangeAsync(DocumentScope scope, string id, Func<StoredDocument?, DocumentChange> decide, CancellationToken cancellationToken = default)
+    private static async Task<IReadOnlyList<DocumentSummary>> ListAsync(XapiLrsDbContext context, DocumentScope scope, DateTimeOffset? since, CancellationToken cancellationToken)
+    {
+        var rows = await Scoped(context, scope)
+            .Select(d => new { d.DocumentId, d.Updated })
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        // The since filter runs here: SQLite stores DateTimeOffset as text, which EF Core cannot compare in
+        // SQL, and a scope holds few documents. A state id can occur once per registration.
+        return [.. rows
+            .Where(r => since is not { } after || r.Updated > after)
+            .GroupBy(r => r.DocumentId, StringComparer.Ordinal)
+            .Select(g => new DocumentSummary(g.Key, g.Max(r => r.Updated)))];
+    }
+
+    public Task<StoredDocument?> ChangeAsync(DocumentScope scope, string id, Func<StoredDocument?, DocumentChange> decide, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(id);
@@ -53,19 +56,11 @@ internal sealed partial class EfDocumentStore(
         // A concurrent change of the same document fails this one on the ETag concurrency token, a unique key
         // (two creates) or a serialization check. Running it again reads the other change, so decide sees
         // the document as it is now and a stale If-Match fails with 412 instead of overwriting.
-        for (var attempt = 1; ; attempt++)
-        {
-            try
-            {
-                return await TryChangeAsync(scope, id, decide, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception exception) when (attempt < MaxAttempts && (exception is DbUpdateConcurrencyException || provider.IsTransientWriteFailure(exception)))
-            {
-                LogRetry(logger, attempt, exception);
-                var delay = TimeSpan.FromMilliseconds((5 << attempt) + Random.Shared.Next(0, 10 << attempt));
-                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
-            }
-        }
+        return WriteRetry.RunAsync(
+            provider,
+            () => TryChangeAsync(scope, id, decide, cancellationToken),
+            (attempt, exception) => LogRetry(logger, attempt, exception),
+            cancellationToken);
     }
 
     public async Task DeleteAllAsync(DocumentScope scope, CancellationToken cancellationToken = default)
@@ -74,16 +69,48 @@ internal sealed partial class EfDocumentStore(
         var context = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         await using (context.ConfigureAwait(false))
         {
-            var deleting = scope.Resource switch
-            {
-                DocumentResource.State => States(context, scope).ExecuteDeleteAsync(cancellationToken),
-                DocumentResource.ActivityProfile => ActivityProfiles(context, scope).ExecuteDeleteAsync(cancellationToken),
-                DocumentResource.AgentProfile => AgentProfiles(context, scope).ExecuteDeleteAsync(cancellationToken),
-                _ => throw UnknownResource(scope),
-            };
-            await deleting.ConfigureAwait(false);
+            await DeleteAllAsync(context, scope, cancellationToken).ConfigureAwait(false);
         }
     }
+
+    public Task<bool> DeleteAllAsync(DocumentScope scope, Func<IReadOnlyList<DocumentSummary>, bool> decide, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        ArgumentNullException.ThrowIfNull(decide);
+        return WriteRetry.RunAsync(
+            provider,
+            () => TryDeleteAllAsync(scope, decide, cancellationToken),
+            (attempt, exception) => LogRetry(logger, attempt, exception),
+            cancellationToken);
+    }
+
+    private async Task<bool> TryDeleteAllAsync(DocumentScope scope, Func<IReadOnlyList<DocumentSummary>, bool> decide, CancellationToken cancellationToken)
+    {
+        var context = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        await using (context.ConfigureAwait(false))
+        {
+            var transaction = await provider.BeginWriteTransactionAsync(context, cancellationToken).ConfigureAwait(false);
+            await using (transaction.ConfigureAwait(false))
+            {
+                if (!decide(await ListAsync(context, scope, since: null, cancellationToken).ConfigureAwait(false)))
+                {
+                    return false;
+                }
+
+                await DeleteAllAsync(context, scope, cancellationToken).ConfigureAwait(false);
+                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                return true;
+            }
+        }
+    }
+
+    private static Task<int> DeleteAllAsync(XapiLrsDbContext context, DocumentScope scope, CancellationToken cancellationToken) => scope.Resource switch
+    {
+        DocumentResource.State => States(context, scope).ExecuteDeleteAsync(cancellationToken),
+        DocumentResource.ActivityProfile => ActivityProfiles(context, scope).ExecuteDeleteAsync(cancellationToken),
+        DocumentResource.AgentProfile => AgentProfiles(context, scope).ExecuteDeleteAsync(cancellationToken),
+        _ => throw UnknownResource(scope),
+    };
 
     private async Task<StoredDocument?> TryChangeAsync(DocumentScope scope, string id, Func<StoredDocument?, DocumentChange> decide, CancellationToken cancellationToken)
     {

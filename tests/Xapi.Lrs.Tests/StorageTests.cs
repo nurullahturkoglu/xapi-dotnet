@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -214,6 +215,73 @@ public class StorageTests(LrsHosts hosts)
 
     [Theory]
     [MemberData(nameof(TestDatabases.All), MemberType = typeof(TestDatabases))]
+    public async Task Statement_refs_within_a_batch_and_to_stored_statements_record_every_statement_reached(TestDatabase database)
+    {
+        var app = await hosts.SharedAsync(database);
+        var client = app.Client();
+        var n = Enumerable.Range(0, 12).Select(_ => Guid.NewGuid()).ToArray();
+
+        // Stored first: 0 -> 1 (not stored yet), 10 -> 0, 4 -> 5 -> 6 and 7 -> 8 (not stored yet)
+        var edges = new Dictionary<Guid, Guid> { [n[0]] = n[1], [n[10]] = n[0], [n[4]] = n[5], [n[5]] = n[6], [n[7]] = n[8] };
+        await PostRefsAsync(edges);
+
+        // One batch: 1 -> 2 -> 3 -> 4 joins the two chains, 8 -> 7 closes a cycle through a stored statement,
+        // 9 refers to itself and 11 to a statement that never arrives
+        var batch = new Dictionary<Guid, Guid> { [n[1]] = n[2], [n[2]] = n[3], [n[3]] = n[4], [n[8]] = n[7], [n[9]] = n[9], [n[11]] = Guid.NewGuid() };
+        await PostRefsAsync(batch);
+
+        foreach (var (id, target) in batch)
+        {
+            edges.Add(id, target);
+        }
+
+        using var context = app.CreateDbContext();
+        foreach (var id in edges.Keys)
+        {
+            var expected = new HashSet<Guid>();
+            for (Guid? next = edges[id]; next is { } reached && expected.Add(reached);)
+            {
+                next = edges.TryGetValue(reached, out var target) ? target : null;
+            }
+
+            var actual = await context.StatementRefs
+                .Where(r => context.Statements.Any(s => s.StatementId == id && s.Pk == r.AncestorPk))
+                .Select(r => r.DescendantId)
+                .ToListAsync(TestContext.Current.CancellationToken);
+            Assert.Equal(expected.Order(), actual.Order());
+        }
+
+        async Task PostRefsAsync(Dictionary<Guid, Guid> refs)
+        {
+            using var post = await client.PostStatementsAsync(new JsonArray([.. refs.Select(r => Referencing(r.Value, r.Key))]));
+            Assert.Equal(HttpStatusCode.OK, post.StatusCode);
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(TestDatabases.All), MemberType = typeof(TestDatabases))]
+    public async Task The_queries_of_a_batch_do_not_grow_with_its_chain_of_StatementRefs(TestDatabase database)
+    {
+        var queries = new SelectCounter();
+        var app = await hosts.CreateAsync(database, services => Interception.Add(services, queries));
+        var client = app.Client();
+
+        async Task<int> PostChainAsync(int length)
+        {
+            var ids = Enumerable.Range(0, length + 1).Select(_ => Guid.NewGuid()).ToArray();
+            var batch = new JsonArray([.. Enumerable.Range(0, length).Select(i => Referencing(ids[i + 1], ids[i]))]);
+            queries.Count = 0;
+            using var post = await client.PostStatementsAsync(batch);
+            Assert.Equal(HttpStatusCode.OK, post.StatusCode);
+            return queries.Count;
+        }
+
+        await PostChainAsync(1);
+        Assert.Equal(await PostChainAsync(4), await PostChainAsync(40));
+    }
+
+    [Theory]
+    [MemberData(nameof(TestDatabases.All), MemberType = typeof(TestDatabases))]
     public async Task A_failure_part_way_through_a_batch_rolls_all_of_it_back(TestDatabase database)
     {
         var app = await hosts.CreateAsync(database, services =>
@@ -317,6 +385,22 @@ public class StorageTests(LrsHosts hosts)
                 eventData.Context!.ChangeTracker.Entries<ActivityEntity>().Any(e => e.Entity.Iri == FailingIri)
                     ? throw new InvalidOperationException("Injected failure")
                     : base.SavingChangesAsync(eventData, result, cancellationToken);
+        }
+    }
+
+    private sealed class SelectCounter : DbCommandInterceptor
+    {
+        public int Count { get; set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command, CommandEventData eventData, InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.StartsWith("SELECT", StringComparison.Ordinal))
+            {
+                Count++;
+            }
+
+            return ValueTask.FromResult(result);
         }
     }
 }

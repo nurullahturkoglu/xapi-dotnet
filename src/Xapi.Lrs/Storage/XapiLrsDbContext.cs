@@ -69,6 +69,7 @@ public sealed class XapiLrsDbContext : DbContext
             e.HasIndex(s => s.StatementId).IsUnique().HasDatabaseName("ux_xapi_statement_statement_id");
             e.HasIndex(s => new { s.VerbIri, s.Pk }).HasDatabaseName("ix_xapi_statement_verb_iri_pk");
             e.HasIndex(s => new { s.Registration, s.Pk }).HasDatabaseName("ix_xapi_statement_registration_pk");
+            e.HasIndex(s => new { s.AuthorityKey, s.Pk }).HasDatabaseName("ix_xapi_statement_authority_key_pk");
             e.HasIndex(s => s.RefStatementId).HasDatabaseName("ix_xapi_statement_ref_statement_id");
         });
 

@@ -24,6 +24,7 @@ internal static class StatementAttachments
                 var sha2 = AttachmentHash.Normalize(attachment.Sha2);
                 if (parts.TryGetValue(sha2, out var part))
                 {
+                    // The declared length is not compared: the ADL conformance suite sends a wrong one and expects 200
                     if (!contents.TryGetValue(sha2, out var content))
                     {
                         // A part without its own Content-Type takes the one the Attachment object declares

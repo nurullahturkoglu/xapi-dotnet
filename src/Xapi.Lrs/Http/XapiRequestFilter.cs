@@ -96,6 +96,7 @@ internal sealed partial class XapiRequestFilter(
             }
 
             headers[XapiHeaders.Version] = version.HeaderValue;
+            measurement?.Version = version;
 
             XapiCaller? caller = null;
             if (metadata.Access != XapiAccess.Anonymous)
@@ -193,6 +194,9 @@ internal sealed partial class XapiRequestFilter(
 
         public IResult? Result { get; set; }
 
+        // Null until it is negotiated
+        public XapiVersion? Version { get; set; }
+
         // The exception the filter turned into a 500, which the status code alone does not tell
         public string? ExceptionType { get; set; }
 
@@ -212,6 +216,6 @@ internal sealed partial class XapiRequestFilter(
         }
 
         public void Complete(HttpContext http, string? exceptionType) =>
-            metrics.RequestCompleted(http, resource, _start, exceptionType);
+            metrics.RequestCompleted(http, resource, Version, _start, exceptionType);
     }
 }

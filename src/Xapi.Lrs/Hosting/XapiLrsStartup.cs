@@ -1,5 +1,3 @@
-using System.Data.Common;
-using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Xapi.Lrs.Security;
@@ -23,17 +21,14 @@ internal sealed class XapiLrsStartup(
         {
             await migrator.MigrateAsync(cancellationToken).ConfigureAwait(false);
         }
+        else
+        {
+            await migrator.EnsureMigratedAsync(cancellationToken).ConfigureAwait(false);
+        }
 
         if (settings.AuthenticationScheme is null)
         {
-            try
-            {
-                await credentials.SeedAsync(settings.Credentials, Iri.FromUri(settings.AuthorityHomePage), cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception exception) when (exception is DbException or DbUpdateException)
-            {
-                throw new InvalidOperationException("The xAPI LRS could not store its credentials. Apply the database migrations first with MigrateXapiLrsDatabaseAsync, or set MigrateOnStartup.", exception);
-            }
+            await credentials.SeedAsync(settings.Credentials, Iri.FromUri(settings.AuthorityHomePage), cancellationToken).ConfigureAwait(false);
         }
     }
 

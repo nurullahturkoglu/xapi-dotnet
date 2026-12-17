@@ -125,7 +125,8 @@ public sealed class XapiLrsOptions
 
     /// <summary>
     /// Whether the database migrations are applied when the host starts. Off by default, so production
-    /// deployments can migrate as a separate step with <c>MigrateXapiLrsDatabaseAsync</c>.
+    /// deployments can migrate as a separate step with <c>MigrateXapiLrsDatabaseAsync</c>. When it is off,
+    /// startup fails if the database lacks a migration.
     /// </summary>
     public bool MigrateOnStartup { get; set; }
 }

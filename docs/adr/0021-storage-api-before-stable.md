@@ -74,7 +74,8 @@ Conditions before a part is declared stable:
   place). Other databases are supported through the store interfaces, not through a provider.
 
 Order: `IDocumentStore` is the first candidate. It has no attachment data, the LRS decides every precondition
-and merge itself and hands the store one atomic `ChangeAsync` (ADR-0012), so it needs only D6. `IStatementStore`
+and merge itself and hands the store an atomic `ChangeAsync`, and for a conditional delete of a whole scope an
+atomic `DeleteAllAsync` with a `decide` callback (ADR-0012), so it needs only D6. `IStatementStore`
 follows once D1, D3 and D6 are done. `XapiLrsDbContext` and `XapiLrsDatabaseProvider` are not planned to become
 stable.
 

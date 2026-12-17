@@ -267,4 +267,59 @@ public class DocumentConcurrencyTests(LrsHosts hosts)
             response.Dispose();
         }
     }
+
+    [Theory]
+    [MemberData(nameof(TestDatabases.All), MemberType = typeof(TestDatabases))]
+    public async Task Deleting_all_state_checks_preconditions_against_the_etag_of_the_list(TestDatabase database)
+    {
+        var app = await hosts.SharedAsync(database);
+        var client = app.Client();
+        var target = DocTarget.New(DocumentResource.State);
+        await client.CreateAsync(target.WithId("b"));
+        await client.CreateAsync(target.WithId("a"));
+        var stale = await ListETagAsync(client, target);
+        await client.CreateAsync(target.WithId("c"));
+        var current = await ListETagAsync(client, target);
+
+        foreach (var (ifMatch, ifNoneMatch) in new[] { (stale, null), (null, current), (null, "*"), ("\"1234\"", (string?)null) })
+        {
+            using var refused = await client.SendAsync(HttpMethod.Delete, target.ListUrl(), ifMatch: ifMatch, ifNoneMatch: ifNoneMatch);
+            Assert.Equal(HttpStatusCode.PreconditionFailed, refused.StatusCode);
+            Assert.Equal(["a", "b", "c"], await client.ListAsync(target));
+        }
+
+        using var deleted = await client.SendAsync(HttpMethod.Delete, target.ListUrl(), ifMatch: current);
+        Assert.Equal(HttpStatusCode.NoContent, deleted.StatusCode);
+        Assert.Empty(await client.ListAsync(target));
+    }
+
+    [Theory]
+    [MemberData(nameof(TestDatabases.All), MemberType = typeof(TestDatabases))]
+    public async Task A_document_created_while_the_state_list_is_checked_is_not_deleted_with_it(TestDatabase database)
+    {
+        var pause = new CommandPause(sql => sql.Contains("xapi_state_document", StringComparison.Ordinal), afterwards: true);
+        var app = await hosts.CreateAsync(database, services => Interception.Add(services, pause));
+        var client = app.Client();
+        var target = DocTarget.New(DocumentResource.State);
+        await client.CreateAsync(target.WithId("old"));
+        var etag = await ListETagAsync(client, target);
+
+        pause.Arm();
+        var deleting = client.SendAsync(HttpMethod.Delete, target.ListUrl(), ifMatch: etag);
+        await pause.Reached;
+        // SQLite holds this write back until the DELETE is done; PostgreSQL lets it through
+        var creating = client.CreateAsync(target.WithId("new"));
+        await Task.WhenAny(creating, Task.Delay(500, TestContext.Current.CancellationToken));
+        pause.Resume();
+        await creating;
+        using var response = await deleting;
+
+        Assert.Contains("new", await client.ListAsync(target));
+    }
+
+    private static async Task<string> ListETagAsync(HttpClient client, DocTarget target)
+    {
+        using var list = await client.SendAsync(HttpMethod.Get, target.ListUrl());
+        return list.Headers.ETag!.ToString();
+    }
 }

@@ -40,6 +40,11 @@ public class DocumentParameterTests(LrsHosts hosts)
         { "GET", $"{AgentProfile}?agent=%7B%22objectType%22%3A%22Group%22%2C%22mbox%22%3A%22mailto%3Ag%40example.com%22%7D&profileId=p" },
         { "GET", $"{State}?{Activity}&{Agent}&registration=true&stateId=s" },
         { "DELETE", $"{State}?{Activity}&{Agent}&registration=a2a4bcb6f5b04aa0b3b9e1a7e1b2d3c4" },
+
+        // The store keeps documents without a registration under the all-zero UUID
+        { "GET", $"{State}?{Activity}&{Agent}&registration=00000000-0000-0000-0000-000000000000&stateId=s" },
+        { "PUT", $"{State}?{Activity}&{Agent}&registration=00000000-0000-0000-0000-000000000000&stateId=s" },
+        { "DELETE", $"{State}?{Activity}&{Agent}&registration=00000000-0000-0000-0000-000000000000" },
         { "GET", $"{State}?{Activity}&{Agent}&since=not%20a%20timestamp" },
         { "GET", $"{AgentProfile}?{Agent}&since=true" },
         { "GET", $"{ActivityProfile}?{Activity}&since=2026-10-17T10%3A00%3A00" },

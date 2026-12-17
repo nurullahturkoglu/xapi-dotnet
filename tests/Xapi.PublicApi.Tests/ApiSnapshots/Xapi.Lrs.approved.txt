@@ -90,6 +90,7 @@ namespace Xapi.Lrs.Storage
     {
         System.Threading.Tasks.Task<Xapi.Lrs.Storage.StoredDocument?> ChangeAsync(Xapi.Lrs.Storage.DocumentScope scope, string id, System.Func<Xapi.Lrs.Storage.StoredDocument?, Xapi.Lrs.Storage.DocumentChange> decide, System.Threading.CancellationToken cancellationToken = default);
         System.Threading.Tasks.Task DeleteAllAsync(Xapi.Lrs.Storage.DocumentScope scope, System.Threading.CancellationToken cancellationToken = default);
+        System.Threading.Tasks.Task<bool> DeleteAllAsync(Xapi.Lrs.Storage.DocumentScope scope, System.Func<System.Collections.Generic.IReadOnlyList<Xapi.Lrs.Storage.DocumentSummary>, bool> decide, System.Threading.CancellationToken cancellationToken = default);
         System.Threading.Tasks.Task<Xapi.Lrs.Storage.StoredDocument?> GetAsync(Xapi.Lrs.Storage.DocumentScope scope, string id, System.Threading.CancellationToken cancellationToken = default);
         System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<Xapi.Lrs.Storage.DocumentSummary>> ListAsync(Xapi.Lrs.Storage.DocumentScope scope, System.DateTimeOffset? since, System.Threading.CancellationToken cancellationToken = default);
     }

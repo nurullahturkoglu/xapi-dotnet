@@ -1,7 +1,6 @@
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Primitives;
 using Microsoft.Net.Http.Headers;
-using Xapi.Lrs.Storage;
 
 namespace Xapi.Lrs.Http;
 
@@ -26,14 +25,15 @@ internal sealed class DocumentPreconditions
         EntityTagList.Parse(request.Headers[HeaderNames.IfNoneMatch]));
 
     // Evaluated in the order of RFC 9110, 13.2.2. If-Match compares strongly, If-None-Match weakly.
-    public bool HoldFor(StoredDocument? current)
+    // etag: that of the current document or id list, null when there is none
+    public bool HoldFor(string? etag)
     {
-        if (IfMatch is { } ifMatch && !(current is not null && (ifMatch.IsAny || ifMatch.Contains(current.ETag, weak: false))))
+        if (IfMatch is { } ifMatch && !(etag is not null && (ifMatch.IsAny || ifMatch.Contains(etag, weak: false))))
         {
             return false;
         }
 
-        return IfNoneMatch is not { } ifNoneMatch || current is null || !(ifNoneMatch.IsAny || ifNoneMatch.Contains(current.ETag, weak: true));
+        return IfNoneMatch is not { } ifNoneMatch || etag is null || !(ifNoneMatch.IsAny || ifNoneMatch.Contains(etag, weak: true));
     }
 }
 

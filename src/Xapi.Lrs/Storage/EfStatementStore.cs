@@ -12,8 +12,6 @@ internal sealed partial class EfStatementStore(
     XapiLrsDatabaseProvider provider,
     ILogger<EfStatementStore> logger) : IStatementStore
 {
-    private const int MaxAttempts = 8;
-
     // On SQLite, how far the xapi_statement_ref rows of a query are counted to choose where its StatementRef matches
     // start (StatementRefMatchesAsync). Counting reads an index only, about 0.3 ms for 10,000 rows.
     private const int MaxStatementRefsCounted = 10_000;
@@ -23,30 +21,22 @@ internal sealed partial class EfStatementStore(
 
     private static readonly string VoidedVerb = Verbs.VoidedId.Value;
 
-    public async Task<StatementStoreResult> StoreAsync(IReadOnlyList<StatementRecord> statements, bool updateDefinitions, CancellationToken cancellationToken = default)
+    public Task<StatementStoreResult> StoreAsync(IReadOnlyList<StatementRecord> statements, bool updateDefinitions, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(statements);
         if (statements.Count == 0)
         {
-            return StatementStoreResult.Stored;
+            return Task.FromResult(StatementStoreResult.Stored);
         }
 
         // A concurrent writer of the same statement id or activity makes one transaction fail on a unique key
         // or a serialization check. Running the whole batch again then sees the other write and decides
         // between "equivalent, nothing to do" and 409.
-        for (var attempt = 1; ; attempt++)
-        {
-            try
-            {
-                return await TryStoreAsync(statements, updateDefinitions, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception exception) when (attempt < MaxAttempts && provider.IsTransientWriteFailure(exception))
-            {
-                LogRetry(logger, attempt, exception);
-                var delay = TimeSpan.FromMilliseconds((5 << attempt) + Random.Shared.Next(0, 10 << attempt));
-                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
-            }
-        }
+        return WriteRetry.RunAsync(
+            provider,
+            () => TryStoreAsync(statements, updateDefinitions, cancellationToken),
+            (attempt, exception) => LogRetry(logger, attempt, exception),
+            cancellationToken);
     }
 
     public async Task<StoredStatement?> GetAsync(Guid statementId, CancellationToken cancellationToken = default)
@@ -89,13 +79,17 @@ internal sealed partial class EfStatementStore(
 
             // IEEE 9274.1.1, 4.1.6.1 "Voided Statements": never returned by a query
             var visible = Within(context.Statements.AsNoTracking().Where(s => !s.IsVoided), s => s.Pk, bounds);
+            var conditions = Conditions(context, filter, bounds);
             if (filter.AuthorityKey is { } authority)
             {
-                visible = visible.Where(s => s.AuthorityKey == authority);
+                // Without statistics SQLite would read all statements of the authority from its index instead of the
+                // few that match a filter from that filter's, so next to a filter the column is hidden from it
+                visible = conditions.Count > 0 && IsSqlite(context)
+                    ? visible.Where(s => (s.AuthorityKey ?? "") == authority)
+                    : visible.Where(s => s.AuthorityKey == authority);
             }
 
             var query = visible;
-            var conditions = Conditions(context, filter, bounds);
             if (conditions.Count > 0)
             {
                 var candidates = await CandidatesAsync(context, filter, visible, conditions, bounds, take, cancellationToken).ConfigureAwait(false);
@@ -187,9 +181,9 @@ internal sealed partial class EfStatementStore(
         var context = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         await using (context.ConfigureAwait(false))
         {
-            var sha2s = context.StatementAttachments
-                .Where(a => context.Statements.Any(s => s.Pk == a.StatementPk && ids.Contains(s.StatementId)))
-                .Select(a => a.Sha2);
+            var sha2s = context.Statements
+                .Where(s => ids.Contains(s.StatementId))
+                .Join(context.StatementAttachments, s => s.Pk, a => a.StatementPk, (_, a) => a.Sha2);
             var rows = await context.AttachmentContents.AsNoTracking()
                 .Where(c => sha2s.Contains(c.Sha2))
                 .OrderBy(c => c.Sha2)
@@ -234,10 +228,8 @@ internal sealed partial class EfStatementStore(
         var rows = conditions.Skip(1).Aggregate(visible, (query, condition) => query.Where(condition.Match));
         var ranges = driver.Ranges(rows).Select(keys => First(keys, filter.Ascending, take * driver.RowsPerStatement)).ToList();
 
-        if (await StatementRefMatchesAsync(context, filter, conditions, bounds, cancellationToken).ConfigureAwait(false) is { } ancestors)
-        {
-            ranges.Add(First(visible.Where(s => ancestors.Contains(s.Pk)).Select(s => s.Pk), filter.Ascending, take));
-        }
+        var ancestors = await StatementRefMatchesAsync(context, filter, conditions, bounds, cancellationToken).ConfigureAwait(false);
+        ranges.Add(First(visible.Where(s => ancestors.Contains(s.Pk)).Select(s => s.Pk), filter.Ascending, take));
 
         return ranges.Aggregate(Queryable.Concat);
     }
@@ -245,7 +237,7 @@ internal sealed partial class EfStatementStore(
     // 4.1.6.1 "Filter Conditions for StatementRefs": a statement also matches when a statement it targets matches,
     // recursively (xapi_statement_ref holds every id reached), and voided targets count (4.1.6.1 "Voided
     // Statements": statements targeting a voided statement are returned). The keys of those statements within the
-    // bounds, or null when there cannot be any.
+    // bounds.
     //
     // Unlike the other ranges this one cannot stop after a page, because targets are not in the order of the
     // statements that reach them. It can start from either side: from the xapi_statement_ref rows within the
@@ -255,8 +247,9 @@ internal sealed partial class EfStatementStore(
     // the rows; for a learner, a registration or a verb no statement has, the matches. PostgreSQL chooses from its
     // statistics. SQLite has none unless ANALYZE has run and always starts from the rows, so there the rows are
     // counted first (up to MaxStatementRefsCounted), then the matches up to that number, and the smaller side goes
-    // first. The counts only choose the plan; both plans return the same keys.
-    private static async Task<IQueryable<Guid>?> StatementRefMatchesAsync(
+    // first. The counts only choose the plan; both plans return the same keys. A count of zero does not leave this
+    // range out either: a batch can be stored between the counts and the page.
+    private static async Task<IQueryable<Guid>> StatementRefMatchesAsync(
         XapiLrsDbContext context,
         StatementFilter filter,
         List<Condition> conditions,
@@ -268,7 +261,7 @@ internal sealed partial class EfStatementStore(
         var fromReferences = references
             .Where(r => targets.Any(t => t.StatementId == r.DescendantId))
             .Select(r => r.AncestorPk);
-        if (context.Database.ProviderName != SqliteProviderName)
+        if (!IsSqlite(context))
         {
             return fromReferences;
         }
@@ -280,7 +273,7 @@ internal sealed partial class EfStatementStore(
             .ConfigureAwait(false);
         if (referenceCount == 0)
         {
-            return null;
+            return fromReferences;
         }
 
         // The bounds apply to the statement returned, not to its target
@@ -290,11 +283,6 @@ internal sealed partial class EfStatementStore(
         var targetCount = await targetRanges.Select(keys => First(keys, filter.Ascending, referenceCount)).Aggregate(Queryable.Concat)
             .CountAsync(cancellationToken)
             .ConfigureAwait(false);
-        if (targetCount == 0)
-        {
-            return null;
-        }
-
         if (targetCount >= referenceCount)
         {
             return fromReferences;
@@ -304,6 +292,8 @@ internal sealed partial class EfStatementStore(
             .Join(context.Statements, k => k, t => t.Pk, (_, t) => t.StatementId)
             .Join(references, id => id, r => r.DescendantId, (_, r) => r.AncestorPk);
     }
+
+    private static bool IsSqlite(XapiLrsDbContext context) => context.Database.ProviderName == SqliteProviderName;
 
     private static IQueryable<Guid> First(IQueryable<Guid> keys, bool ascending, int take) =>
         (ascending ? keys.OrderBy(k => k) : keys.OrderByDescending(k => k)).Take(take);
@@ -556,56 +546,67 @@ internal sealed partial class EfStatementStore(
     // xapi_statement_ref holds, for each statement whose object is a StatementRef, every statement id it reaches
     // by following StatementRefs (IEEE 9274.1.1, 4.1.6.1 "Filter Conditions for StatementRefs" applies
     // recursively). Targets need not exist yet; when one arrives later, the statements that already reach it
-    // inherit what it reaches.
+    // inherit what it reaches. A chain of n references has n * n / 2 rows, so the stored part is read in two
+    // queries and the batch is followed in memory.
     private static async Task AddStatementRefsAsync(XapiLrsDbContext context, List<(StatementRecord Record, StatementIndex Index)> inserted, CancellationToken cancellationToken)
     {
-        foreach (var (record, _) in inserted)
+        var targets = inserted
+            .Where(i => i.Record.Statement.Object is StatementRef)
+            .ToDictionary(i => i.Record.Id, i => ((StatementRef)i.Record.Statement.Object).Id);
+        if (targets.Count == 0)
         {
-            if (record.Statement.Object is not StatementRef target)
-            {
-                continue;
-            }
+            return;
+        }
 
-            var reached = new HashSet<Guid> { target.Id };
-            var targetPk = await context.Statements
-                .Where(s => s.StatementId == target.Id)
-                .Select(s => (Guid?)s.Pk)
-                .FirstOrDefaultAsync(cancellationToken)
-                .ConfigureAwait(false);
-            if (targetPk is { } pk)
-            {
-                reached.UnionWith(await context.StatementRefs
-                    .Where(r => r.AncestorPk == pk)
-                    .Select(r => r.DescendantId)
-                    .ToListAsync(cancellationToken)
-                    .ConfigureAwait(false));
-            }
-
-            foreach (var id in reached)
-            {
-                context.StatementRefs.Add(new StatementRefEntity { AncestorPk = record.Key, DescendantId = id });
-            }
-
-            var ancestors = await context.StatementRefs
-                .Where(r => r.DescendantId == record.Id)
-                .Select(r => r.AncestorPk)
-                .Distinct()
+        var storedTargets = targets.Values.Where(t => !targets.ContainsKey(t)).Distinct().ToList();
+        var reachedByTarget = (await context.Statements
+                .Where(s => storedTargets.Contains(s.StatementId))
+                .Join(context.StatementRefs, s => s.Pk, r => r.AncestorPk, (s, r) => new { s.StatementId, r.DescendantId })
                 .ToListAsync(cancellationToken)
-                .ConfigureAwait(false);
-            foreach (var ancestor in ancestors)
+                .ConfigureAwait(false))
+            .ToLookup(r => r.StatementId, r => r.DescendantId);
+
+        // Every id the stored statements that reach one of the batch already have
+        var ids = targets.Keys.ToList();
+        var ancestors = context.StatementRefs.Where(r => ids.Contains(r.DescendantId)).Select(r => r.AncestorPk);
+        var reachedByAncestor = (await context.StatementRefs
+                .Where(r => ancestors.Contains(r.AncestorPk))
+                .Select(r => new { r.AncestorPk, r.DescendantId })
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false))
+            .ToLookup(r => r.AncestorPk, r => r.DescendantId);
+
+        foreach (var (record, _) in inserted.Where(i => targets.ContainsKey(i.Record.Id)))
+        {
+            context.StatementRefs.AddRange(ReachedFrom(record.Id).Select(id => new StatementRefEntity { AncestorPk = record.Key, DescendantId = id }));
+        }
+
+        foreach (var ancestor in reachedByAncestor)
+        {
+            var known = ancestor.ToHashSet();
+            var added = known.Where(targets.ContainsKey).SelectMany(ReachedFrom).Distinct().Where(id => !known.Contains(id)).ToList();
+            context.StatementRefs.AddRange(added.Select(id => new StatementRefEntity { AncestorPk = ancestor.Key, DescendantId = id }));
+        }
+
+        await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+        // What a statement of the batch reaches. A statement has one target, so this follows a single chain, which
+        // can go from the batch through stored statements and back.
+        HashSet<Guid> ReachedFrom(Guid id)
+        {
+            var reached = new HashSet<Guid>();
+            Guid? next = id;
+            while (next is { } current && targets.TryGetValue(current, out var target) && reached.Add(target))
             {
-                var known = await context.StatementRefs
-                    .Where(r => r.AncestorPk == ancestor)
-                    .Select(r => r.DescendantId)
-                    .ToListAsync(cancellationToken)
-                    .ConfigureAwait(false);
-                foreach (var id in reached.Except(known))
+                next = target;
+                if (!targets.ContainsKey(target))
                 {
-                    context.StatementRefs.Add(new StatementRefEntity { AncestorPk = ancestor, DescendantId = id });
+                    var stored = reachedByTarget[target].Where(reached.Add).ToList();
+                    next = stored.Where(targets.ContainsKey).Select(i => (Guid?)i).FirstOrDefault();
                 }
             }
 
-            await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            return reached;
         }
     }
 

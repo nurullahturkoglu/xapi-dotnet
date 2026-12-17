@@ -27,9 +27,11 @@ Other paths under the prefix answer 404, and other methods 405 with an `Allow` h
 Statement Resource also sends `X-Experience-API-Consistent-Through`.
 
 Statements with attachment data are accepted as `multipart/mixed`. Each part is matched to its Attachment
-object by SHA-2, and missing, extra or mismatching parts get 400. Attachment data is stored once per SHA-2,
-and `attachments=true` on a GET returns it with the statements. Signed statements are checked as IEEE
-9274.1.1, 4.2.6 requires; [signatures.md](signatures.md) describes the checks.
+object by SHA-2, and missing, extra or mismatching parts get 400. The `length` of an Attachment object is stored
+as sent, also when the part has another size: the ADL conformance suite requires such a statement to be accepted.
+Attachment data is stored once per SHA-2, and `attachments=true` on a GET returns it with the statements.
+Signed statements are checked as IEEE 9274.1.1, 4.2.6 requires; [signatures.md](signatures.md) describes the
+checks.
 
 The LRS passes all tests of the ADL LRS Conformance Test Suite at commit `5bc232d`, for xAPI 1.0.3 and 2.0.0,
 on SQLite and PostgreSQL; see [conformance.md](conformance.md).
@@ -128,7 +130,7 @@ the source-generated configuration binder; that binds the same way but ignores k
 | Package | Builder method | Notes |
 | --- | --- | --- |
 | `Xapi.Lrs.Sqlite` | `UseSqlite(connectionString)` | WAL mode and a 30 second busy timeout. Statement writes take the write lock when their transaction begins (`BEGIN IMMEDIATE`), so concurrent writers wait for each other instead of failing. Suits one server. |
-| `Xapi.Lrs.PostgreSql` | `UsePostgreSql(connectionString)` | For several app instances sharing one database. PostgreSQL cannot index values over about 2.7 KB, so a statement or document request with a longer IRI, agent identifier or document id gets 400. |
+| `Xapi.Lrs.PostgreSql` | `UsePostgreSql(connectionString)` | For several app instances sharing one database; see [Several instances on one database](#several-instances-on-one-database) for a limitation. PostgreSQL cannot index values over about 2.7 KB, so a statement or document request with a longer IRI, agent identifier or document id gets 400. |
 
 <!-- snippet: lrs-postgresql -->
 ```csharp
@@ -142,12 +144,26 @@ activities and statement references the query filters use. Attachment data is st
 documents with their SHA-1 ETag. The
 schema is the same on both databases.
 
+### Several instances on one database
+
+`X-Experience-API-Consistent-Through` promises that every statement stored up to that time can be read. Each app
+instance computes it from the writes it is handling itself and does not know about writes in progress on the
+others. With one instance the promise holds. With several, a statement that another instance is still writing can
+become visible later with a `stored` time before a header value a client has already received.
+
+A client that reads new statements by setting `since` to the last header value, or to the last `stored` time it
+saw, can miss such a statement. When several instances share a database, let each read overlap the one before: set
+`since` earlier by more than the slowest statement write takes (a minute is ample in most cases), and skip
+statements whose `id` was already processed. A client that only follows `more` links in ascending order has the
+same gap, because it does not return to the pages it has read.
+
 ### Migrations
 
 Each provider package carries its own EF Core migrations, recorded in the `__xapi_migrations` table.
 `MigrateOnStartup = true` applies them when the host starts, before the server accepts requests. It is off by
 default, so production deployments can migrate as a separate step, for example before a rolling update. If
-the database is not migrated and `MigrateOnStartup` is off, startup fails with a message that says so.
+`MigrateOnStartup` is off and the database lacks any migration of the package, startup fails with a message that
+says so. An instance of an older version starts on a database that a newer one has migrated.
 
 A separate step can run the same app with a switch, before `app.Run()`:
 
@@ -195,6 +211,13 @@ the configuration stops working on the other instances within a minute of the re
 | `all/read` | `AllRead` | Reading everything. |
 | `all` | `All` | Everything. |
 
+`statements/write` includes voiding. A voiding statement voids its target whoever stored it, so a credential with
+that scope can take any statement whose id it knows out of query results, even without a scope to read it. The
+statement is not deleted, and `voidedStatementId` still returns it to a credential that may read it. Voiding cannot
+be undone, because xAPI does not allow a voiding statement to be voided. Give `statements/write` only to
+clients you trust with that, and look for voiding statements with the verb filter
+`http://adlnet.gov/expapi/verbs/voided`; their `authority` says which credential sent them.
+
 The LRS sets the `authority` of every statement it stores. For a Basic credential it is an Agent with an
 account on `AuthorityHomePage` named after the key, unless the credential was added in code with an authority
 (`Credentials.Add(key, secret, authority, scopes)`).
@@ -228,8 +251,17 @@ order. A principal without any of them gets 403.
 ### How this fits with the app's own authentication
 
 The LRS authenticates inside its endpoints, with its own scheme (`XapiBasic`, or the one in
-`AuthenticationScheme`). It does not change the app's default scheme and does not need
-`UseAuthentication()`. If the app sets an authorization fallback policy, that policy also applies to the LRS
+`AuthenticationScheme`), and does not need `UseAuthentication()`.
+
+`AddXapiLrs` registers the `XapiBasic` scheme, also when `AuthenticationScheme` is set. It does not change a default
+scheme that the app has set, but it does affect an app that relies on the implicit one: ASP.NET Core uses the only
+registered scheme as the default, and stops doing so once there are two. An app with `AddAuthentication().AddCookie()`
+would then no longer sign users in from their cookie, and `RequireAuthorization()` would fail because there is no
+default challenge scheme. Name the default, as in `AddAuthentication("Cookies").AddCookie()`. In an app without any
+scheme of its own, `XapiBasic` becomes the implicit default, so `RequireAuthorization()` on the app's endpoints
+accepts LRS credentials.
+
+If the app sets an authorization fallback policy, that policy also applies to the LRS
 endpoints, which have no authorization metadata of their own; add `.AllowAnonymous()` to the group returned by
 `MapXapiLrs` so that only the LRS's own checks apply.
 
@@ -333,6 +365,12 @@ statements or document in the form must still fit `MaxStatementBytes` or `MaxDoc
 Responses with `attachments=true` are written as they are read: the statements first, then the data of one
 attachment at a time, so a response holds at most one attachment in memory.
 
+A page of statements is read into memory before it is sent, and for the `ids` and `canonical` formats so is the
+converted page, so that a failure is answered with an error instead of half a page. A `canonical` page repeats the
+LRS's definition of an Activity in every statement about it, so it can be much larger than the `exact` one. Lower
+`MaxStatementsPerPage` if definitions are large. A HEAD request for these two formats does not convert the
+statements, and its response has no `Content-Length`.
+
 ## xAPI versions
 
 Requests with `X-Experience-API-Version` `2.0` or `2.0.x` are handled as xAPI 2.0.0, and `1.0` or `1.0.x` as
@@ -414,8 +452,8 @@ app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = check 
 
 A database that cannot be reached and one with migrations that are not applied both report the failure status,
 `Unhealthy` unless `failureStatus` says otherwise, because requests to the LRS fail in both cases. During a
-rolling update, instances of the new version report it until the migration step has run, so a readiness probe
-keeps them out of rotation; instances of the old version are not affected by migrations they do not know. Each
+rolling update, run the migration step before instances of the new version start, because they do not start without
+it ([Migrations](#migrations)); instances of the old version are not affected by migrations they do not know. Each
 check opens a connection and reads the migrations history table.
 
 ## Running the sample LRS in Docker

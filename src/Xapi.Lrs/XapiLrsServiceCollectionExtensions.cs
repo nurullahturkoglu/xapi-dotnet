@@ -50,12 +50,9 @@ public static class XapiLrsServiceCollectionExtensions
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IValidateOptions<XapiLrsOptions>, XapiLrsOptionsValidator>());
         options.ValidateOnStart();
         services.TryAddSingleton(TimeProvider.System);
-        services.AddDbContextFactory<XapiLrsDbContext>((provider, builder) =>
-        {
-            var database = provider.GetService<XapiLrsDatabaseProvider>()
-                ?? throw new InvalidOperationException("No database is configured for the xAPI LRS. Call UseSqlite or UsePostgreSql on the builder returned by AddXapiLrs.");
-            database.Configure(builder);
-        });
+        services.TryAddSingleton<XapiLrsDatabaseProvider>(_ =>
+            throw new InvalidOperationException("No database is configured for the xAPI LRS. Call UseSqlite or UsePostgreSql on the builder returned by AddXapiLrs."));
+        services.AddDbContextFactory<XapiLrsDbContext>((provider, builder) => provider.GetRequiredService<XapiLrsDatabaseProvider>().Configure(builder));
         services.TryAddSingleton<IStatementStore, EfStatementStore>();
         services.TryAddSingleton<IDocumentStore, EfDocumentStore>();
         services.AddSingleton<CredentialStore>();

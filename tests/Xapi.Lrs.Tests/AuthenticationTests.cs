@@ -44,6 +44,22 @@ public class AuthenticationTests(LrsHosts hosts)
         Assert.Equal("2.0.0", Header(response, "X-Experience-API-Version"));
     }
 
+    // docs/lrs.md, "How this fits with the app's own authentication": the second scheme ends the implicit default
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("Cookies", "Cookies")]
+    public async Task The_default_scheme_of_an_app_is_kept_when_it_is_set_explicitly(string? defaultScheme, string? expected)
+    {
+        var services = new ServiceCollection();
+        _ = (defaultScheme is null ? services.AddAuthentication() : services.AddAuthentication(defaultScheme)).AddCookie();
+        services.AddXapiLrs();
+        await using var provider = services.BuildServiceProvider();
+
+        var scheme = await provider.GetRequiredService<IAuthenticationSchemeProvider>().GetDefaultAuthenticateSchemeAsync();
+
+        Assert.Equal(expected, scheme?.Name);
+    }
+
     [Fact]
     public async Task Scopes_limit_what_a_credential_can_do()
     {
