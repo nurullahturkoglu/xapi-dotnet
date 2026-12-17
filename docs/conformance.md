@@ -27,6 +27,7 @@ count tests that never ran. `eng/conformance/CtsGate.cs` reads the suite's JSON 
 when:
 
 - the log is for another battery, or the run did not finish;
+- the passed and failed counts in the log's summary differ from the test details below it;
 - fewer tests exist than the expected total;
 - more tests never ran than `maxNeverRan` allows (a failing setup step skips a whole suite of tests);
 - fewer tests passed than `minPassed`;

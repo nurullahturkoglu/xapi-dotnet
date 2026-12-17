@@ -152,6 +152,9 @@ jobs:
           logs=(logs/*.log)
           cp "${logs[0]}" "$GITHUB_WORKSPACE/$OUT/cts-log.json"
 
+      - name: Test the gate
+        run: eng/conformance/test-gate.sh
+
       - name: Gate
         run: >-
           dotnet run eng/conformance/CtsGate.cs --
