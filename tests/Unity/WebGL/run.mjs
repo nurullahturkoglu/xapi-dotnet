@@ -1,7 +1,7 @@
 // Serves a WebGL test player built by tests/Unity (see CONTRIBUTING.md) and runs it in headless Chromium. The
 // player reports through ConsoleReporter, so this prints the XAPI-TEST lines of the browser console and exits
-// with 1 when a test failed or a run did not finish. The player runs twice in the same page, before and after a
-// reload, which ReloadTests.cs needs to check that a queue survives it.
+// with 1 when a test failed, the reload test did not pass or a run did not finish. The player runs twice in the
+// same page, before and after a reload, which ReloadTests.cs needs to check that a queue survives it.
 //   node run.mjs <player directory> [timeout in minutes, default 15]
 // CHROME points at a Chromium binary; without it, Playwright's own (npx playwright-core install chromium --only-shell).
 import { createServer } from 'node:http';
@@ -40,17 +40,24 @@ await new Promise(started => server.listen(0, '127.0.0.1', started));
 
 const browser = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME } : {});
 const page = await browser.newPage();
+const reloadTest = 'Xapi.Unity.Tests.ReloadTests.Queue_under_persistent_data_survives_a_page_reload';
+let reloadPassed = false;
 let finish = () => {};
 page.on('console', message => {
   const text = message.text();
   if (text.startsWith('XAPI-TEST')) console.log(text.trimEnd());
-  const summary = /^XAPI-TEST run finished: (\d+) passed, (\d+) failed/.exec(text);
-  if (summary) finish(Number(summary[2]) === 0 ? 0 : 1);
+  if (text.startsWith(`XAPI-TEST Passed ${reloadTest} `)) reloadPassed = true;
+  const summary = /^XAPI-TEST run finished: \d+ passed, (\d+) failed/.exec(text);
+  if (summary) {
+    if (!reloadPassed) console.log(`${reloadTest} did not pass`);
+    finish(summary[1] === '0' && reloadPassed ? 0 : 1);
+  }
 });
 page.on('pageerror', error => console.log(`page error: ${error.message}`));
 
 async function run(phase) {
   console.log(`Loading the player with xapi-reload=${phase}`);
+  reloadPassed = false;
   const finished = new Promise(resolve => (finish = resolve));
   await page.goto(`http://localhost:${server.address().port}/index.html?xapi-reload=${phase}`);
   return Promise.race([
