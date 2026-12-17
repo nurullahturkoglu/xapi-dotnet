@@ -115,15 +115,29 @@ namespace Xapi.Unity
             var web = created;
 
             var finished = false;
-            var registration = cancellationToken.Register(() => Post(() =>
+            CancellationTokenRegistration registration = default;
+            UnityWebRequestAsyncOperation operation;
+            try
             {
-                if (!finished)
+                registration = cancellationToken.Register(() => Post(() =>
                 {
-                    web.Abort();
-                }
-            }));
+                    if (!finished)
+                    {
+                        web.Abort();
+                    }
+                }));
+                operation = web.SendWebRequest();
+            }
+            catch (Exception e)
+            {
+                finished = true;
+                registration.Dispose();
+                web.Dispose();
+                completion.TrySetException(e);
+                return;
+            }
 
-            web.SendWebRequest().completed += _ =>
+            operation.completed += _ =>
             {
                 finished = true;
                 registration.Dispose();
