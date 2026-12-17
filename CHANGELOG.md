@@ -9,6 +9,59 @@ listed under a "Breaking" heading.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-17
+
+Fixes from an audit of the repository. Two bugs in the file outbox could lose queued statements, and the client could take a login page for a stored statement. The LRS has a new database migration, and a host that does not migrate at startup refuses to start until it is applied. The LRS still passes both ADL conformance batteries in full on SQLite and PostgreSQL (xAPI 2.0.0: 1435 of 1435, 1.0.3: 1365 of 1365) and the 5,501 tests pass on Linux. Of the 12 Unity tests, 11 pass in the editor and in a Linux IL2CPP player; in WebGL 8 pass, before and after the reload.
+
+### Breaking
+
+- `Xapi.Client` and `Xapi.Client.Outbox`: a second `AddXapiClient` or `AddOutbox` on the same service collection throws `InvalidOperationException`. Before, the last endpoint applied to both clients and the second outbox store was never used. [docs/client.md](docs/client.md) shows how to register a client for a second LRS.
+- `Xapi.Client.Outbox`: requeueing dead letters respects `MaxQueueSize`. `RequeueDeadLetterAsync` throws `OutboxFullException` when the queue is full, and `RequeueAllDeadLettersAsync` requeues only those that fit.
+- `Xapi.Lrs`: with `MigrateOnStartup` off, the host fails to start when the database lacks a migration. This release has one, so apply it first with `MigrateXapiLrsDatabaseAsync`.
+- `Xapi.Lrs`: the experimental `IDocumentStore` has a second `DeleteAllAsync`, which decides inside the deleting transaction.
+
+### Added
+
+- `Xapi.Core`: `XapiJson.ParseContext`, `WriteContext` and `SerializeContext` read and write a context that is not part of a statement, such as the context template in cmi5 launch data.
+- `Xapi.Core`: `XapiErrorCodes.ErrorsTruncated`, reported last when the errors of one input are cut off.
+- `Xapi.Client`: `GetStatementWithAttachmentsAsync` and `GetVoidedStatementWithAttachmentsAsync` fetch one statement with its attachment data.
+- `Xapi.Client`: `XapiVersionException`, an `XapiHttpException` for a failed version negotiation or a 400 that names the `X-Experience-API-Version` header. The client then negotiates again on the next call, unless `Version` is set.
+- `Xapi.Lrs.Sqlite` and `Xapi.Lrs.PostgreSql`: the migration `AddStatementAuthorityIndex`. On PostgreSQL it blocks writes to the statement table while the index is built.
+- `Xapi.Lrs`: GET and HEAD of documents and id lists answer 304 when `If-None-Match` matches.
+
+### Changed
+
+- `Xapi.Core`: the collected errors of one input hold at most about 1 million characters of text. A few kilobytes of input could produce megabytes of it.
+- `Xapi.Core`: strict reading and the `Iri` constructor reject an IRI with a malformed host or port. Lenient reading still accepts it.
+- `Xapi.Core`: a leap second (`:60`) is accepted only at the end of a UTC month.
+- `Xapi.Client`: saving statements throws `XapiHttpException` when the response is an HTML page, a 202, the result of a redirect that turned the request into a GET, or a list with ids that were not sent. A 204 for a batch is accepted when every statement has an id.
+- `Xapi.Client`: attachment data that belongs to no returned statement is rejected.
+- `Xapi.Client`: with `ValidateBeforeSend` off, a statement that xAPI 1.0.3 cannot express throws `XapiValidationException` instead of `InvalidOperationException`.
+- `Xapi.Lrs`: a HEAD of statements with `format=ids` or `format=canonical` no longer renders them and has no `Content-Length`.
+- `Xapi.Lrs`: statement pages are written without copying them into one buffer, and a batch of chained StatementRefs is stored with two queries instead of several per statement.
+- `Xapi.Lrs`: a State request with the all-zero registration gets 400.
+- Releases are published only after both ADL conformance batteries have passed on SQLite and PostgreSQL for the tagged commit.
+
+### Fixed
+
+- `Xapi.Client.Outbox`: a corrected statement queued under the id of a dead letter was lost when the journal was compacted and reopened. A statement nested about 60 levels deep or more was lost on reopening too, together with everything queued after it.
+- `Xapi.Client.Outbox`: a 400 caused by the xAPI version moved valid statements to the dead letters. The outbox now negotiates once more and then pauses.
+- `Xapi.Client.Outbox`: the background loop stopped on a `Retry-After` longer than a timer can run, used a full CPU core after the last queued statement ran out of attempts, and ignored a `Retry-After` received by a manual flush.
+- `Xapi.Client.Outbox`: a second `DisposeAsync` returned before the background loop had stopped, and an interrupted requeue did not wake the loop.
+- `Xapi.Client`: folded multipart headers took quadratic time to read.
+- `Xapi.Core`: statement equivalence matched two extension members whose names differ only in case to the same member on the other side, so a statement could differ from itself. Numbers outside the range of `decimal` or `double` were rounded before they were compared.
+- `Xapi.Core`: comparing or hashing a very long `XapiDuration` threw `OverflowException`.
+- `Xapi.Core`: unpaired surrogates and bytes that are not UTF-8 are reported as `json.syntax` while reading. They used to cause an exception later.
+- `Xapi.Lrs`: `X-Experience-API-Consistent-Through` could be later than a write in progress, so a client polling with `since` could miss a statement. The fix covers one LRS instance; [docs/lrs.md](docs/lrs.md) says how to poll several instances on one database.
+- `Xapi.Lrs`: DELETE of the State collection ignored `If-Match` and `If-None-Match`.
+- `Xapi.Lrs`: `format=ids` and `format=canonical` failed for a statement with version 1.0.3 and 2.0 properties.
+- `Xapi.Lrs.Sqlite`: a query could miss matches through StatementRefs stored while it ran.
+- `Xapi.Lrs`: instances that started together on one database could fail while storing the same credentials, and every database error at startup was reported as missing migrations.
+- `Xapi.Lrs`: queries with the `statements/read/mine` scope and attachment lookups did not use an index.
+- `Xapi.Lrs`: a 413 for an Alternate Request Syntax form on statements lacked `X-Experience-API-Consistent-Through`, and the metrics of denied requests lacked the version.
+- `Xapi.Unity`: `UnityWebRequestHandler` never completed a request that `UnityWebRequest` refused to start, such as one to a blocked plain HTTP address.
+- The delegated authentication example in `samples/EmbedInAspNetCore` answered every request with 500, because JwtBearer maps `sub` to another claim type by default. It now uses the built-in authority, which handles both.
+
 ## [0.3.1] - 2026-12-17
 
 A security update. The `netstandard2.0` packages require a System.Text.Json version without two known denial of service vulnerabilities, and the `xapi-lrs` image moves to the current .NET 10 runtime. The libraries have no code changes. The LRS still passes both ADL conformance batteries in full on SQLite and PostgreSQL (xAPI 2.0.0: 1435 of 1435, 1.0.3: 1365 of 1365) and the 5,299 tests pass on Linux. Of the 12 Unity tests, 11 pass in the editor and in a Linux IL2CPP player; in WebGL 8 pass, before and after the reload.
@@ -107,7 +160,8 @@ The first preview of all six packages. The LRS passes both ADL conformance batte
 - `Xapi.Lrs`: the form of an Alternate Request Syntax request, which is read before the request is authenticated, is limited to `MaxAlternateRequestBytes` (1 MiB by default) instead of the server's request body limit; larger forms get 413.
 - docs/lrs.md covers rate limiting against secret guessing, CORS for browser clients, and keeping agent email addresses out of request logs.
 
-[Unreleased]: https://github.com/nurullahturkoglu/xapi-dotnet/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/nurullahturkoglu/xapi-dotnet/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/nurullahturkoglu/xapi-dotnet/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/nurullahturkoglu/xapi-dotnet/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/nurullahturkoglu/xapi-dotnet/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/nurullahturkoglu/xapi-dotnet/compare/v0.2.0...v0.2.1
