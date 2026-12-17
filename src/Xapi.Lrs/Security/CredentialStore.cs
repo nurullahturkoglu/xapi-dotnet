@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 using Xapi.Json;
 using Xapi.Lrs.Storage;
 
@@ -11,7 +12,11 @@ internal sealed record ValidatedCredential(string Key, string Scopes, string Aut
 
 // Basic credentials live in xapi_credential with PBKDF2 secret hashes. PBKDF2 is deliberately slow, and Basic
 // sends the secret with every request, so a successful check is remembered for a minute as a SHA-256 digest.
-internal sealed class CredentialStore(IDbContextFactory<XapiLrsDbContext> contextFactory, TimeProvider timeProvider)
+internal sealed partial class CredentialStore(
+    IDbContextFactory<XapiLrsDbContext> contextFactory,
+    XapiLrsDatabaseProvider provider,
+    TimeProvider timeProvider,
+    ILogger<CredentialStore> logger)
 {
     private static readonly TimeSpan CacheLifetime = TimeSpan.FromMinutes(1);
 
@@ -57,47 +62,65 @@ internal sealed class CredentialStore(IDbContextFactory<XapiLrsDbContext> contex
 
     // Makes xapi_credential mirror the configured credentials, so removing one from the configuration revokes it.
     // The credentials have passed XapiLrsOptionsValidator: keys and secrets are set and every scope is known.
-    public async Task SeedAsync(IEnumerable<XapiLrsCredential> credentials, Iri authorityHomePage, CancellationToken cancellationToken)
+    // Instances that start together do this at the same time, so it is a retried write like any other.
+    public async Task SeedAsync(IReadOnlyCollection<XapiLrsCredential> credentials, Iri authorityHomePage, CancellationToken cancellationToken)
+    {
+        await WriteRetry.RunAsync(
+            provider,
+            () => TrySeedAsync(credentials, authorityHomePage, cancellationToken),
+            (attempt, exception) => LogRetry(logger, attempt, exception),
+            cancellationToken).ConfigureAwait(false);
+        _verified.Clear();
+    }
+
+    private async Task<int> TrySeedAsync(IReadOnlyCollection<XapiLrsCredential> credentials, Iri authorityHomePage, CancellationToken cancellationToken)
     {
         var context = await contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
         await using (context.ConfigureAwait(false))
         {
-            var rows = await context.Credentials.ToDictionaryAsync(c => c.Key, StringComparer.Ordinal, cancellationToken).ConfigureAwait(false);
-            foreach (var credential in credentials)
+            var transaction = await provider.BeginWriteTransactionAsync(context, cancellationToken).ConfigureAwait(false);
+            await using (transaction.ConfigureAwait(false))
             {
-                var key = credential.Key!;
-                var secret = credential.Secret!;
-                var authority = credential.GetAuthority() ?? Agent.FromAccount(authorityHomePage, key);
-                var scopes = string.Join(' ', credential.Scopes.Distinct(StringComparer.Ordinal));
-                var authorityPayload = XapiJson.SerializeActor(authority, XapiVersion.V2_0_0);
-                if (rows.Remove(key, out var row))
+                var rows = await context.Credentials.ToDictionaryAsync(c => c.Key, StringComparer.Ordinal, cancellationToken).ConfigureAwait(false);
+                foreach (var credential in credentials)
                 {
-                    if (!SecretHasher.Verify(secret, row.SecretHash))
+                    var key = credential.Key!;
+                    var secret = credential.Secret!;
+                    var authority = credential.GetAuthority() ?? Agent.FromAccount(authorityHomePage, key);
+                    var scopes = string.Join(' ', credential.Scopes.Distinct(StringComparer.Ordinal));
+                    var authorityPayload = XapiJson.SerializeActor(authority, XapiVersion.V2_0_0);
+                    if (rows.Remove(key, out var row))
                     {
-                        row.SecretHash = SecretHasher.Hash(secret);
+                        if (!SecretHasher.Verify(secret, row.SecretHash))
+                        {
+                            row.SecretHash = SecretHasher.Hash(secret);
+                        }
+
+                        row.Scopes = scopes;
+                        row.AuthorityPayload = authorityPayload;
                     }
-
-                    row.Scopes = scopes;
-                    row.AuthorityPayload = authorityPayload;
-                }
-                else
-                {
-                    context.Credentials.Add(new CredentialEntity
+                    else
                     {
-                        Key = key,
-                        SecretHash = SecretHasher.Hash(secret),
-                        Scopes = scopes,
-                        AuthorityPayload = authorityPayload,
-                    });
+                        context.Credentials.Add(new CredentialEntity
+                        {
+                            Key = key,
+                            SecretHash = SecretHasher.Hash(secret),
+                            Scopes = scopes,
+                            AuthorityPayload = authorityPayload,
+                        });
+                    }
                 }
+
+                context.Credentials.RemoveRange(rows.Values);
+                var changed = await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                return changed;
             }
-
-            context.Credentials.RemoveRange(rows.Values);
-            await context.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         }
-
-        _verified.Clear();
     }
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Credential write attempt {Attempt} hit a concurrent write; retrying")]
+    private static partial void LogRetry(ILogger logger, int attempt, Exception exception);
 
     private sealed record CacheEntry(byte[] SecretDigest, ValidatedCredential Credential, DateTimeOffset Expires);
 }

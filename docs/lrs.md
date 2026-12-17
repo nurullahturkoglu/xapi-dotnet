@@ -160,7 +160,8 @@ same gap, because it does not return to the pages it has read.
 Each provider package carries its own EF Core migrations, recorded in the `__xapi_migrations` table.
 `MigrateOnStartup = true` applies them when the host starts, before the server accepts requests. It is off by
 default, so production deployments can migrate as a separate step, for example before a rolling update. If
-the database is not migrated and `MigrateOnStartup` is off, startup fails with a message that says so.
+`MigrateOnStartup` is off and the database lacks any migration of the package, startup fails with a message that
+says so. An instance of an older version starts on a database that a newer one has migrated.
 
 A separate step can run the same app with a switch, before `app.Run()`:
 
@@ -433,8 +434,8 @@ app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = check 
 
 A database that cannot be reached and one with migrations that are not applied both report the failure status,
 `Unhealthy` unless `failureStatus` says otherwise, because requests to the LRS fail in both cases. During a
-rolling update, instances of the new version report it until the migration step has run, so a readiness probe
-keeps them out of rotation; instances of the old version are not affected by migrations they do not know. Each
+rolling update, run the migration step before instances of the new version start, because they do not start without
+it ([Migrations](#migrations)); instances of the old version are not affected by migrations they do not know. Each
 check opens a connection and reads the migrations history table.
 
 ## Running the sample LRS in Docker
