@@ -113,6 +113,34 @@ public static class XapiJson
     public static XapiParseResult<Activity> ParseActivity(string json, XapiVersion version, XapiReadMode mode = XapiReadMode.Strict) =>
         ParseActivity(Utf8(json), version, mode);
 
+    /// <summary>Reads a Context on its own, for example the <c>contextTemplate</c> of cmi5 launch data.</summary>
+    /// <remarks>
+    /// No property is required, so a partial context is valid. The rule that <c>revision</c> and <c>platform</c> need
+    /// an Activity as the Statement's object is checked only when the Context is part of a Statement.
+    /// </remarks>
+    /// <param name="utf8Json">UTF-8 JSON text.</param>
+    /// <param name="version">The xAPI version whose rules apply.</param>
+    /// <param name="mode">How strictly to read.</param>
+    /// <returns>The Context, or every error found.</returns>
+    public static XapiParseResult<Context> ParseContext(ReadOnlySpan<byte> utf8Json, XapiVersion version, XapiReadMode mode = XapiReadMode.Strict) =>
+        Parse(utf8Json, version, mode, (reader, root) => ReadContext(reader, root, mode));
+
+    /// <summary>Reads a Context on its own.</summary>
+    /// <param name="json">JSON text.</param>
+    /// <param name="version">The xAPI version whose rules apply.</param>
+    /// <param name="mode">How strictly to read.</param>
+    /// <returns>The Context, or every error found.</returns>
+    public static XapiParseResult<Context> ParseContext(string json, XapiVersion version, XapiReadMode mode = XapiReadMode.Strict) =>
+        ParseContext(Utf8(json), version, mode);
+
+    /// <summary>Reads a Context from an already parsed JSON value, for example a property of cmi5 launch data.</summary>
+    /// <param name="json">The JSON value.</param>
+    /// <param name="version">The xAPI version whose rules apply.</param>
+    /// <param name="mode">How strictly to read.</param>
+    /// <returns>The Context, or every error found.</returns>
+    public static XapiParseResult<Context> ParseContext(JsonElement json, XapiVersion version, XapiReadMode mode = XapiReadMode.Strict) =>
+        Finish(json, version, mode, (reader, root) => ReadContext(reader, root, mode));
+
     /// <summary>Reads a Person object (a response of the Agents resource).</summary>
     /// <param name="utf8Json">UTF-8 JSON text.</param>
     /// <param name="version">The xAPI version whose rules apply.</param>
@@ -239,6 +267,25 @@ public static class XapiJson
     public static string SerializeActivity(Activity activity, XapiVersion version, StatementFormat format = StatementFormat.Exact, IReadOnlyList<string>? acceptLanguages = null) =>
         Serialize(writer => WriteActivity(writer, activity, version, format, acceptLanguages));
 
+    /// <summary>Writes a Context on its own.</summary>
+    /// <param name="writer">The destination.</param>
+    /// <param name="context">The Context.</param>
+    /// <param name="version">The xAPI version to write for.</param>
+    /// <exception cref="InvalidOperationException">The Context uses <c>contextAgents</c> or <c>contextGroups</c> and <paramref name="version"/> is 1.0.3.</exception>
+    public static void WriteContext(Utf8JsonWriter writer, Context context, XapiVersion version)
+    {
+        Guard.NotNull(writer);
+        Guard.NotNull(context);
+        new JsonModelWriter(writer, version, StatementFormat.Exact, null).WriteContext(context);
+    }
+
+    /// <summary>Serializes a Context on its own, for example as the <c>contextTemplate</c> of cmi5 launch data.</summary>
+    /// <param name="context">The Context.</param>
+    /// <param name="version">The xAPI version to write for.</param>
+    /// <returns>Compact JSON text.</returns>
+    /// <exception cref="InvalidOperationException">The Context uses <c>contextAgents</c> or <c>contextGroups</c> and <paramref name="version"/> is 1.0.3.</exception>
+    public static string SerializeContext(Context context, XapiVersion version) => Serialize(writer => WriteContext(writer, context, version));
+
     /// <summary>Writes a Person object.</summary>
     /// <param name="writer">The destination.</param>
     /// <param name="person">The Person.</param>
@@ -277,6 +324,9 @@ public static class XapiJson
 
     private static Statement? ReadStatement(JsonModelReader reader, JsonElement root, XapiReadMode mode) =>
         Validated(reader, reader.ReadStatement(root, reader.Root), mode, StatementValidator.Validate);
+
+    private static Context? ReadContext(JsonModelReader reader, JsonElement root, XapiReadMode mode) =>
+        Validated(reader, reader.ReadContext(root, reader.Root), mode, StatementValidator.ValidateContext);
 
     private static XapiList<Statement>? ReadStatements(JsonModelReader reader, JsonElement root, XapiReadMode mode)
     {

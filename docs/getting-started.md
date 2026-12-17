@@ -130,6 +130,10 @@ Console.WriteLine(errors.Count == 0
 
 Every call takes the xAPI version whose rules apply; [versions.md](versions.md) lists the differences.
 
+`XapiJson` also reads and writes Agents, Groups, Activities and a `Context` on their own. `ParseContext` and
+`SerializeContext` are for a context that is not part of a statement yet, such as the `contextTemplate` in cmi5
+launch data. No property of it is required, and extensions are written back as they were read.
+
 ## Host an LRS
 
 Create a web app and add the SQLite provider:

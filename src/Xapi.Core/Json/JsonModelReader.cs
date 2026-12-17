@@ -561,7 +561,7 @@ internal sealed class JsonModelReader
         return Errors.Count > start ? null : score;
     }
 
-    private Context? ReadContext(JsonElement element, JsonPathRef path)
+    public Context? ReadContext(JsonElement element, JsonPathRef path)
     {
         var start = Errors.Count;
         if (ReadObject(element, path, ContextProperties) is not { } p)

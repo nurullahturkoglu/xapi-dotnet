@@ -24,7 +24,7 @@ internal sealed class JsonModelWriter(Utf8JsonWriter writer, XapiVersion version
         writer.WritePropertyName("object");
         WriteStatementObject(statement.Object);
         WriteResult(statement.Result);
-        WriteContext(statement.Context);
+        WriteContextProperty(statement.Context);
         WriteTimestamp("timestamp", statement.Timestamp);
         WriteTimestamp("stored", statement.Stored);
         if (statement.Authority is { } authority)
@@ -225,7 +225,7 @@ internal sealed class JsonModelWriter(Utf8JsonWriter writer, XapiVersion version
         writer.WritePropertyName("object");
         WriteStatementObject(sub.Object);
         WriteResult(sub.Result);
-        WriteContext(sub.Context);
+        WriteContextProperty(sub.Context);
         WriteTimestamp("timestamp", sub.Timestamp);
         WriteAttachments(sub.Attachments);
         writer.WriteEndObject();
@@ -332,20 +332,26 @@ internal sealed class JsonModelWriter(Utf8JsonWriter writer, XapiVersion version
         writer.WriteEndObject();
     }
 
-    private void WriteContext(Context? context)
+    private void WriteContextProperty(Context? context)
     {
         if (context is null)
         {
             return;
         }
 
+        writer.WritePropertyName("context");
+        WriteContext(context);
+    }
+
+    public void WriteContext(Context context)
+    {
         if (!version.IsV2 && (!context.ContextAgents.IsEmpty || !context.ContextGroups.IsEmpty))
         {
             throw new InvalidOperationException(
                 "contextAgents and contextGroups do not exist in xAPI 1.0.3. Remove them or write with XapiVersion.V2_0_0.");
         }
 
-        writer.WriteStartObject("context");
+        writer.WriteStartObject();
         if (context.Registration is { } registration)
         {
             writer.WriteString("registration", FormatUuid(registration));

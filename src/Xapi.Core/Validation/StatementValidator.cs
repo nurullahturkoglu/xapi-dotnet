@@ -113,6 +113,17 @@ public static class StatementValidator
         return walker.Errors.Items;
     }
 
+    /// <summary>
+    /// Validates a Context on its own. The object it will be used with is not known, so <c>revision</c> and
+    /// <c>platform</c> are accepted.
+    /// </summary>
+    internal static IReadOnlyList<XapiError> ValidateContext(Context context, XapiVersion version)
+    {
+        var walker = new Walker(version);
+        walker.Context(context, walker.Root, objectIsActivity: true);
+        return walker.Errors.Items;
+    }
+
     private sealed class Walker(XapiVersion version)
     {
         public ErrorCollector Errors { get; } = new();
@@ -340,7 +351,7 @@ public static class StatementValidator
             }
         }
 
-        private void Context(Context? context, JsonPathRef path, bool objectIsActivity)
+        public void Context(Context? context, JsonPathRef path, bool objectIsActivity)
         {
             if (context is null)
             {
