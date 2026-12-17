@@ -74,6 +74,32 @@ public class TelemetryTests(LrsHosts hosts)
     }
 
     [Fact]
+    public async Task Requests_denied_after_the_version_was_negotiated_are_measured_with_it()
+    {
+        var app = await hosts.CreateAsync(TestDatabase.Sqlite);
+        using var metrics = Record(app);
+        using var state = app.Client(LrsApp.Credentials.State, version: "1.0.3");
+        using var anonymous = app.Anonymous();
+
+        using (var response = await state.GetAsync("/xapi/statements", Ct))
+        {
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        }
+
+        using (var response = await anonymous.GetAsync("/xapi/statements", Ct))
+        {
+            Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+        }
+
+        Assert.Equal(
+            [
+                "error.type=401, http.request.method=GET, http.response.status_code=401, xapi.resource=statements, xapi.version=2.0.0",
+                "error.type=403, http.request.method=GET, http.response.status_code=403, xapi.resource=statements, xapi.version=1.0.3",
+            ],
+            metrics.Of(XapiLrsDiagnostics.Errors).Select(e => e.TagText).Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
     public async Task An_unhandled_exception_is_recorded_as_a_server_error_with_its_type()
     {
         var app = await hosts.CreateAsync(TestDatabase.Sqlite, services => services.AddSingleton<IStatementStore, FailingStatementStore>());

@@ -45,8 +45,9 @@ internal sealed class XapiLrsMetrics
         }
     }
 
+    // version: null when the request was refused before one was negotiated
     // exceptionType: the exception that ended the request, when it did not end with a response the LRS wrote
-    public void RequestCompleted(HttpContext http, string resource, long startTimestamp, string? exceptionType)
+    public void RequestCompleted(HttpContext http, string resource, XapiVersion? version, long startTimestamp, string? exceptionType)
     {
         var status = http.Response.StatusCode;
         var tags = new TagList
@@ -55,9 +56,9 @@ internal sealed class XapiLrsMetrics
             { "http.request.method", Method(http.Request.Method) },
             { "http.response.status_code", status },
         };
-        if (http.Features.Get<Http.XapiRequestFeature>() is { } request)
+        if (version is { } negotiated)
         {
-            tags.Add(XapiTags.Version, request.Version.HeaderValue);
+            tags.Add(XapiTags.Version, negotiated.HeaderValue);
         }
 
         if (_requestDuration.Enabled)
