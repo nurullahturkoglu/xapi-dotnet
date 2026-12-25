@@ -99,7 +99,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
 
@@ -136,7 +136,7 @@ jobs:
           key: unity-library-${{ matrix.suite }}-${{ hashFiles('tests/Unity/ProjectSettings/ProjectVersion.txt', 'tests/Unity/Packages/packages-lock.json', 'tests/Unity/Assets/packages.config') }}
           restore-keys: unity-library-${{ matrix.suite }}-
 
-      - uses: game-ci/unity-test-runner@32e57712352b500e17974b245a6dce9e11a73213 # v4.4.0
+      - uses: game-ci/unity-test-runner@bc6f9fd0366fedf9f18b938c5e7a8e9d9714269a # v4.4.1
         env:
           UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
           UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
@@ -154,7 +154,7 @@ jobs:
           # Without a token the job fails on the test exit code instead of creating a check run, which needs checks: write
           githubToken: ''
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: matrix.suite == 'webgl'
         with:
           node-version: 22.x
